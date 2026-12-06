@@ -7,6 +7,7 @@ import dotenv from "dotenv";
 import sqlite3 from "sqlite3";
 import { open } from "sqlite";
 import cors from "cors";
+import compression from "compression";
 import { AsyncLocalStorage } from "async_hooks";
 dotenv.config();
 
@@ -1241,6 +1242,9 @@ async function getValidAccessToken() {
 
 const app = express();
 app.use(cors());
+const dashboardCompression = compression();
+app.use("/api/dashboard", dashboardCompression);
+app.use("/api/economy-rates", dashboardCompression);
 const PORT = process.env.PORT || 3000;
 
 app.use((req, res, next) => {

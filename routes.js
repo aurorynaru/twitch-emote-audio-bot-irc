@@ -1325,6 +1325,20 @@ export function setupRoutes(app, {
     }
   });
 
+  app.get('/api/dashboard/cooldowns', (req, res) => {
+    try {
+      res.json({
+        success: true,
+        cooldowns: {
+          command: commandCooldowns ? Object.fromEntries(commandCooldowns) : {},
+          playsound: playsoundCooldowns ? Object.fromEntries(playsoundCooldowns) : {}
+        }
+      });
+    } catch (error) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  });
+
   app.get('/api/dashboard/config', (req, res) => {
     try {
       res.json({
