@@ -425,6 +425,7 @@ const builtInAliases = {
   "!playsoundvolume": "!psvolume",
   "!psvol": "!psvolume",
   "!seen": "!lastseen",
+  "!ecount": "!emotecount",
   "!playsoundvol": "!psvolume",
 };
 
@@ -478,6 +479,7 @@ const commandConfigSchema = {
   "!enableplaysound": ["cooldown"],
   "!psvolume": ["cooldown"],
   "!lastseen": ["cost", "cooldown"],
+  "!emotecount": ["cost", "cooldown"],
   "!disableemote": ["cooldown"],
   "!enableemote": ["cooldown"],
   "!disablemodifier": ["cooldown"],
@@ -499,6 +501,8 @@ const spamWarnings = createChannelMapProxy("spamWarnings");
 const userSpamHistory = createChannelMapProxy("userSpamHistory");
 const recentMassGifters = createChannelSetProxy("recentMassGifters");
 const thirdPartyEmotes = createChannelMapProxy("thirdPartyEmotes");
+// Emote usage counts not yet saved to emote_stats (emote name -> count)
+const pendingEmoteCounts = createChannelMapProxy("pendingEmoteCounts");
 
 const duelWinMessages = [
   "{winner} absolutely destroyed {loser} and took their {amount} points!",
@@ -892,6 +896,13 @@ async function initDb(runtime = getChannelRuntime()) {
   try {
     await db.exec(
       "ALTER TABLE emote_stats ADD COLUMN chatwar_points_spent INTEGER DEFAULT 0",
+    );
+  } catch (err) {}
+
+  // How many times each emote has been used in chat, for !emotecount
+  try {
+    await db.exec(
+      "ALTER TABLE emote_stats ADD COLUMN usage_count INTEGER DEFAULT 0",
     );
   } catch (err) {}
 
@@ -2041,9 +2052,15 @@ async function start() {
   }, 30000);
 
   setChannelInterval(async () => {
-    if (pendingActivityUpdates.size === 0 || !db) return;
+    if (
+      (pendingActivityUpdates.size === 0 && pendingEmoteCounts.size === 0) ||
+      !db
+    )
+      return;
     const updates = Array.from(pendingActivityUpdates.entries());
     pendingActivityUpdates.clear();
+    const emoteCounts = Array.from(pendingEmoteCounts.entries());
+    pendingEmoteCounts.clear();
 
     try {
       await db.exec("BEGIN TRANSACTION");
@@ -2091,6 +2108,15 @@ async function start() {
             [username, data.pointsReward],
           );
         }
+      }
+
+      // Emote usage counts for !emotecount
+      for (const [emote, count] of emoteCounts) {
+        await db.run(
+          `INSERT INTO emote_stats (emote, usage_count) VALUES (?, ?)
+           ON CONFLICT(emote) DO UPDATE SET usage_count = COALESCE(emote_stats.usage_count, 0) + excluded.usage_count`,
+          [emote, count],
+        );
       }
       await db.exec("COMMIT");
     } catch (e) {
@@ -6602,6 +6628,51 @@ async function start() {
         );
       },
     },
+    "!emotecount": {
+      cost: 0,
+      execute: async (args, chatterName) => {
+        let emote = (args[0] || "").trim();
+        if (!emote) {
+          await sendChatMessage(`Usage: !emotecount <emote>`, chatterName);
+          return;
+        }
+
+        // Emote names are case-sensitive (Kappa != kappa). If there is no
+        // exact match, fall back to the most-used case-insensitive match.
+        let row = await db.get(
+          "SELECT emote, usage_count FROM emote_stats WHERE emote = ?",
+          [emote],
+        );
+        if ((!row || !row.usage_count) && !pendingEmoteCounts.has(emote)) {
+          const loose = await db.get(
+            "SELECT emote, usage_count FROM emote_stats WHERE emote = ? COLLATE NOCASE AND usage_count > 0 ORDER BY usage_count DESC LIMIT 1",
+            [emote],
+          );
+          if (loose) {
+            row = loose;
+            emote = loose.emote;
+          }
+        }
+
+        // Add uses that have not been saved to the database yet
+        const count =
+          ((row && row.usage_count) || 0) +
+          (pendingEmoteCounts.get(emote) || 0);
+
+        if (count === 0) {
+          await sendChatMessage(
+            `${emote} hasn't been used in chat yet.`,
+            chatterName,
+          );
+          return;
+        }
+
+        await sendChatMessage(
+          `${emote} has been used ${count.toLocaleString("en-US")} ${count === 1 ? "time" : "times"}.`,
+          chatterName,
+        );
+      },
+    },
     "!addcommand": {
       cost: 0,
       execute: async (args, chatterName, event, hasPermission) => {
@@ -8055,6 +8126,33 @@ async function start() {
                     if (lastSeenRecord) {
                       lastSeenRecord.lastChatText = lastSeenText.slice(0, 500);
                       lastSeenRecord.lastChatTextTime = now;
+                    }
+
+                    // Count every emote in the message for !emotecount:
+                    // Twitch emotes from the IRC tag, 7TV/BTTV/FFZ by word
+                    // For /me, Twitch emote positions skip the ACTION wrapper
+                    const emoteSourceText = messageText.startsWith(
+                      "\u0001ACTION ",
+                    )
+                      ? lastSeenText
+                      : messageText;
+                    for (const fragment of buildFragmentsFromIrc(
+                      emoteSourceText,
+                      tags["emotes"],
+                    )) {
+                      const names =
+                        fragment.type === "emote"
+                          ? [fragment.text]
+                          : fragment.text
+                              .split(/\s+/)
+                              .filter((word) => thirdPartyEmotes.has(word));
+                      for (const name of names) {
+                        if (!name) continue;
+                        pendingEmoteCounts.set(
+                          name,
+                          (pendingEmoteCounts.get(name) || 0) + 1,
+                        );
+                      }
                     }
                   }
                 }

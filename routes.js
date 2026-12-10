@@ -1432,7 +1432,9 @@ export function setupRoutes(app, {
 
         return u;
       });
-      const emoteStats = await db.all('SELECT * FROM emote_stats');
+      // emote_stats also holds chat usage counts (!emotecount); the leaderboard
+      // only shows emotes that have been in a chat war
+      const emoteStats = await db.all('SELECT * FROM emote_stats WHERE chatwar_battles > 0');
       res.json({ success: true, userStats, emoteStats });
     } catch (error) {
       res.status(500).json({ success: false, error: error.message });
