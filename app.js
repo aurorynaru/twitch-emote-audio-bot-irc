@@ -6595,11 +6595,11 @@ async function start() {
         else ago = `${totalSecs}s`;
 
         const quoted = text.length > 300 ? `${text.slice(0, 300)}...` : text;
+        // Twitch chat has no line breaks, so keep it to one message
         await sendChatMessage(
-          `User ${target} last message ${ago} ago`,
+          `User ${target} last message ${ago} ago | ${target}: ${quoted}`,
           chatterName,
         );
-        await sendChatMessage(quoted);
       },
     },
     "!addcommand": {
