@@ -424,6 +424,7 @@ const builtInAliases = {
   "!redeem": "!use",
   "!playsoundvolume": "!psvolume",
   "!psvol": "!psvolume",
+  "!seen": "!lastseen",
   "!playsoundvol": "!psvolume",
 };
 
@@ -476,6 +477,7 @@ const commandConfigSchema = {
   "!disableplaysound": ["cooldown"],
   "!enableplaysound": ["cooldown"],
   "!psvolume": ["cooldown"],
+  "!lastseen": ["cost", "cooldown"],
   "!disableemote": ["cooldown"],
   "!enableemote": ["cooldown"],
   "!disablemodifier": ["cooldown"],
@@ -650,7 +652,9 @@ function rewriteChannelSql(sql, runtime = getChannelRuntime()) {
 
   let rewritten = sql;
   const referencesChannelActivity =
-    /\b(last_message_time|true_last_chat_time|timeout_until)\b/i.test(sql);
+    /\b(last_message_time|true_last_chat_time|timeout_until|last_chat_text|last_chat_text_time)\b/i.test(
+      sql,
+    );
   const tables = referencesChannelActivity
     ? SHARED_TABLES
     : ["users", ...SHARED_TABLES];
@@ -774,6 +778,17 @@ async function initDb(runtime = getChannelRuntime()) {
 
   try {
     await db.exec("ALTER TABLE users ADD COLUMN xp INTEGER DEFAULT 0");
+  } catch (err) {}
+
+  // Last non-command chat message, for !lastseen (per channel)
+  try {
+    await db.exec("ALTER TABLE users ADD COLUMN last_chat_text TEXT");
+  } catch (err) {}
+
+  try {
+    await db.exec(
+      "ALTER TABLE users ADD COLUMN last_chat_text_time INTEGER DEFAULT 0",
+    );
   } catch (err) {}
 
   try {
@@ -2034,15 +2049,19 @@ async function start() {
       await db.exec("BEGIN TRANSACTION");
       for (const [username, data] of updates) {
         await db.run(
-          `INSERT INTO users (username, points, last_message_time, true_last_chat_time)
-           VALUES (?, 0, ?, ?)
+          `INSERT INTO users (username, points, last_message_time, true_last_chat_time, last_chat_text, last_chat_text_time)
+           VALUES (?, 0, ?, ?, ?, ?)
            ON CONFLICT(username) DO UPDATE SET
              last_message_time = CASE WHEN ? THEN excluded.last_message_time ELSE users.last_message_time END,
-             true_last_chat_time = excluded.true_last_chat_time`,
+             true_last_chat_time = excluded.true_last_chat_time,
+             last_chat_text = COALESCE(excluded.last_chat_text, users.last_chat_text),
+             last_chat_text_time = CASE WHEN excluded.last_chat_text IS NOT NULL THEN excluded.last_chat_text_time ELSE users.last_chat_text_time END`,
           [
             username,
             data.lastMessageTime,
             data.trueLastChatTime,
+            data.lastChatText ?? null,
+            data.lastChatTextTime || 0,
             data.awardedPoints ? 1 : 0,
           ],
         );
@@ -6529,6 +6548,60 @@ async function start() {
         );
       },
     },
+    "!lastseen": {
+      cost: 0,
+      execute: async (args, chatterName) => {
+        const target = (args[0] || "").replace(/^@/, "").trim().toLowerCase();
+        if (!target) {
+          await sendChatMessage(`Usage: !lastseen <username>`, chatterName);
+          return;
+        }
+
+        // Unsaved activity is batched in memory, so check it before the database
+        let text = null;
+        let time = 0;
+        const pending = pendingActivityUpdates.get(target);
+        if (pending && pending.lastChatText) {
+          text = pending.lastChatText;
+          time = pending.lastChatTextTime;
+        } else {
+          // Mentioning last_chat_text keeps this on the current channel's database
+          const row = await db.get(
+            "SELECT last_chat_text, last_chat_text_time FROM users WHERE username = ?",
+            [target],
+          );
+          if (row && row.last_chat_text) {
+            text = row.last_chat_text;
+            time = row.last_chat_text_time;
+          }
+        }
+
+        if (!text) {
+          await sendChatMessage(
+            `No messages seen from ${target} yet`,
+            chatterName,
+          );
+          return;
+        }
+
+        const totalSecs = Math.max(0, Math.floor((Date.now() - time) / 1000));
+        const days = Math.floor(totalSecs / 86400);
+        const hours = Math.floor((totalSecs % 86400) / 3600);
+        const mins = Math.floor((totalSecs % 3600) / 60);
+        let ago;
+        if (days > 0) ago = hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+        else if (hours > 0) ago = mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+        else if (mins > 0) ago = `${mins}m`;
+        else ago = `${totalSecs}s`;
+
+        const quoted = text.length > 300 ? `${text.slice(0, 300)}...` : text;
+        await sendChatMessage(
+          `User ${target} last message ${ago} ago`,
+          chatterName,
+        );
+        await sendChatMessage(quoted);
+      },
+    },
     "!addcommand": {
       cost: 0,
       execute: async (args, chatterName, event, hasPermission) => {
@@ -7969,6 +8042,20 @@ async function start() {
                       }
                     }
                     pendingActivityUpdates.set(chatterName, record);
+                  }
+
+                  // Remember the last non-command message for !lastseen
+                  const lastSeenText = (messageText || "")
+                    .replace(/^\u0001ACTION /, "")
+                    .replace(/\u0001$/, "")
+                    .trim();
+                  if (lastSeenText && !lastSeenText.startsWith("!")) {
+                    const lastSeenRecord =
+                      pendingActivityUpdates.get(chatterName);
+                    if (lastSeenRecord) {
+                      lastSeenRecord.lastChatText = lastSeenText.slice(0, 500);
+                      lastSeenRecord.lastChatTextTime = now;
+                    }
                   }
                 }
 
