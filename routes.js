@@ -1275,7 +1275,20 @@ export function setupRoutes(app, {
         });
       });
 
-      res.json({ success: true, defaultCommands, customCommands });
+      // Per-command whitelist (cmd_<command>_allowed_users), covering every command
+      // including ones not in commandConfigSchema
+      const allowedUsers = {};
+      for (const [key, raw] of Object.entries(globalConfig)) {
+        const match = key.match(/^cmd_(.+)_allowed_users$/);
+        if (!match || !raw) continue;
+        const users = String(raw)
+          .split(',')
+          .map(u => u.trim().replace(/^@/, ''))
+          .filter(Boolean);
+        if (users.length > 0) allowedUsers[match[1]] = users;
+      }
+
+      res.json({ success: true, defaultCommands, customCommands, allowedUsers });
     } catch (error) {
       res.status(500).json({ success: false, error: error.message });
     }

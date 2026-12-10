@@ -422,6 +422,9 @@ const builtInAliases = {
   "!levelup": "!lvlup",
   "!inv": "!inventory",
   "!redeem": "!use",
+  "!playsoundvolume": "!psvolume",
+  "!psvol": "!psvolume",
+  "!playsoundvol": "!psvolume",
 };
 
 const commandConfigSchema = {
