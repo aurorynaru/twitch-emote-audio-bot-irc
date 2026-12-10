@@ -426,6 +426,7 @@ const builtInAliases = {
   "!psvol": "!psvolume",
   "!seen": "!lastseen",
   "!ecount": "!emotecount",
+  "!showbet": "!mybet",
   "!playsoundvol": "!psvolume",
 };
 
@@ -6200,12 +6201,23 @@ async function start() {
         const bet = activeBets.get("default");
         if (!bet) return false;
 
-        const userBet = bet.userBets[chatterName];
+        // !mybet shows your own bet, !mybet @user shows someone else's
+        const target = (args[0] || "").replace(/^@/, "").trim().toLowerCase();
+        const isSelf = !target || target === chatterName;
+        const lookupName = isSelf ? chatterName : target;
+
+        const userBet = bet.userBets[lookupName];
         if (!userBet) {
-          await sendChatMessage(
-            `${chatterName} you haven't placed a bet on the current bet!`,
-            chatterName,
-          );
+          if (isSelf) {
+            await sendChatMessage(
+              `${chatterName} you haven't placed a bet on the current bet!`,
+              chatterName,
+            );
+          } else {
+            await sendChatMessage(
+              `${lookupName} hasn't placed a bet on the current bet!`,
+            );
+          }
           return false;
         }
 
@@ -6213,11 +6225,17 @@ async function start() {
         const odds = pool > 0 ? (bet.totalPool / pool).toFixed(2) : 0;
         const payout =
           pool > 0 ? Math.floor((userBet.amount / pool) * bet.totalPool) : 0;
+        const details = `${userBet.amount.toLocaleString()} pts on ${userBet.choice} (${odds}x) | Potential payout: ${payout.toLocaleString()} pts`;
 
-        await sendChatMessage(
-          `${chatterName} you bet ${userBet.amount.toLocaleString()} pts on ${userBet.choice} (${odds}x) | Potential payout: ${payout.toLocaleString()} pts`,
-          chatterName,
-        );
+        if (isSelf) {
+          await sendChatMessage(
+            `${chatterName} you bet ${details}`,
+            chatterName,
+          );
+        } else {
+          // No level tag here: it would land on the start of someone else's bet
+          await sendChatMessage(`${lookupName} bet ${details}`);
+        }
       },
     },
     "!removebet": {
@@ -6579,7 +6597,7 @@ async function start() {
       execute: async (args, chatterName) => {
         const target = (args[0] || "").replace(/^@/, "").trim().toLowerCase();
         if (!target) {
-          await sendChatMessage(`Usage: !lastseen <username>`, chatterName);
+          await sendChatMessage(`Usage: !lastseen <username>`);
           return;
         }
 
@@ -6603,10 +6621,7 @@ async function start() {
         }
 
         if (!text) {
-          await sendChatMessage(
-            `No messages seen from ${target} yet`,
-            chatterName,
-          );
+          await sendChatMessage(`No messages seen from ${target} yet`);
           return;
         }
 
@@ -6624,7 +6639,6 @@ async function start() {
         // Twitch chat has no line breaks, so keep it to one message
         await sendChatMessage(
           `User ${target} last message ${ago} ago | ${target}: ${quoted}`,
-          chatterName,
         );
       },
     },
@@ -6633,7 +6647,7 @@ async function start() {
       execute: async (args, chatterName) => {
         let emote = (args[0] || "").trim();
         if (!emote) {
-          await sendChatMessage(`Usage: !emotecount <emote>`, chatterName);
+          await sendChatMessage(`Usage: !emotecount <emote>`);
           return;
         }
 
@@ -6660,16 +6674,12 @@ async function start() {
           (pendingEmoteCounts.get(emote) || 0);
 
         if (count === 0) {
-          await sendChatMessage(
-            `${emote} hasn't been used in chat yet.`,
-            chatterName,
-          );
+          await sendChatMessage(`${emote} hasn't been used in chat yet.`);
           return;
         }
 
         await sendChatMessage(
           `${emote} has been used ${count.toLocaleString("en-US")} ${count === 1 ? "time" : "times"}.`,
-          chatterName,
         );
       },
     },
