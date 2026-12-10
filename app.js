@@ -8125,19 +8125,21 @@ async function start() {
                     pendingActivityUpdates.set(chatterName, record);
                   }
 
-                  // Remember the last non-command message for !lastseen
+                  // Remember the last message for !lastseen (commands included)
                   const lastSeenText = (messageText || "")
                     .replace(/^\u0001ACTION /, "")
                     .replace(/\u0001$/, "")
                     .trim();
-                  if (lastSeenText && !lastSeenText.startsWith("!")) {
+                  if (lastSeenText) {
                     const lastSeenRecord =
                       pendingActivityUpdates.get(chatterName);
                     if (lastSeenRecord) {
                       lastSeenRecord.lastChatText = lastSeenText.slice(0, 500);
                       lastSeenRecord.lastChatTextTime = now;
                     }
+                  }
 
+                  if (lastSeenText && !lastSeenText.startsWith("!")) {
                     // Count every emote in the message for !emotecount:
                     // Twitch emotes from the IRC tag, 7TV/BTTV/FFZ by word
                     // For /me, Twitch emote positions skip the ACTION wrapper
