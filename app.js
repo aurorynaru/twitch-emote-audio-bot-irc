@@ -472,6 +472,7 @@ const commandConfigSchema = {
   "!emoteduration": ["cooldown"],
   "!disableplaysound": ["cooldown"],
   "!enableplaysound": ["cooldown"],
+  "!psvolume": ["cooldown"],
   "!disableemote": ["cooldown"],
   "!enableemote": ["cooldown"],
   "!disablemodifier": ["cooldown"],
@@ -6454,6 +6455,75 @@ async function start() {
             `Playsound '${psName}' ${setting} updated to ${value}.`,
           );
         }
+      },
+    },
+    "!psvolume": {
+      cost: 0,
+      execute: async (args, chatterName, event, hasPermission) => {
+        const isMod = hasPermission || chatterName === TARGET_CHANNEL;
+        if (!isMod) return;
+
+        if (args.length === 0) {
+          await sendChatMessage(
+            `Usage: !psvolume <soundname> [percent|default] (0-300). Ex: !psvolume 5dollars 150`,
+            chatterName,
+          );
+          return;
+        }
+
+        // Same normalization !playsound uses, so the key matches what it reads
+        const psName = args[0].replace(/[^a-zA-Z0-9_-]/g, "").toLowerCase();
+        if (!psName || !playsoundExists(psName)) {
+          await sendChatMessage(
+            `Playsound '${args[0]}' does not exist.`,
+            chatterName,
+          );
+          return;
+        }
+
+        const configKey = `volume_playsound_${psName}`;
+
+        // No value given: report the current volume
+        if (args.length === 1) {
+          const raw = globalConfig[configKey];
+          const current =
+            raw !== undefined && raw !== "" ? parseFloat(raw) : 1.0;
+          await sendChatMessage(
+            `Playsound '${psName}' volume is ${Math.round(current * 100)}%${raw ? "" : " (default)"}.`,
+            chatterName,
+          );
+          return;
+        }
+
+        const input = args[1].toLowerCase();
+        let value;
+        if (input === "default" || input === "clear" || input === "none") {
+          value = "";
+        } else {
+          const percent = parseFloat(input.replace("%", ""));
+          if (isNaN(percent) || percent < 0 || percent > 300) {
+            await sendChatMessage(
+              `Invalid volume. Use a percentage from 0 to 300, or 'default'.`,
+              chatterName,
+            );
+            return;
+          }
+          value = (percent / 100).toString();
+        }
+
+        await db.run(
+          "INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?",
+          [configKey, value, value],
+        );
+        globalConfig[configKey] = value;
+        broadcastConfig(globalConfig);
+
+        await sendChatMessage(
+          value === ""
+            ? `Playsound '${psName}' volume has been reset to default.`
+            : `Playsound '${psName}' volume set to ${Math.round(parseFloat(value) * 100)}%.`,
+          chatterName,
+        );
       },
     },
     "!addcommand": {
