@@ -433,6 +433,8 @@ const builtInAliases = {
   "!psvol": "!psvolume",
   "!seen": "!lastseen",
   "!ecount": "!emotecount",
+  "!ecmoteperminute": "!epm",
+  "!emoteperminute": "!epm",
   "!showbet": "!mybet",
   "!playsoundvol": "!psvolume",
 };
