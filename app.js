@@ -1062,7 +1062,9 @@ async function initDb(runtime = getChannelRuntime()) {
   }
 
   try {
-    await db.run("UPDATE users SET points = CAST(points AS INTEGER)");
+    await db.run(
+      "UPDATE users SET points = CAST(points AS INTEGER) WHERE typeof(points) != 'integer'",
+    );
     console.log("* Ensured all user points are integers.");
 
     try {
@@ -1119,17 +1121,6 @@ async function initDb(runtime = getChannelRuntime()) {
       "UPDATE active_effects SET effect_type = 'rng_effect' WHERE effect_type = 'bomb'",
     );
 
-    // Clean up deleted "london passport" item from all user inventories on startup
-    const removedLondonPassport = await db.run(
-      "DELETE FROM user_inventory WHERE item_name COLLATE NOCASE = ? AND NOT EXISTS (SELECT 1 FROM items WHERE name COLLATE NOCASE = ?)",
-      ["london passport", "london passport"],
-    );
-    if (removedLondonPassport && removedLondonPassport.changes > 0) {
-      console.log(
-        `* Removed "london passport" from ${removedLondonPassport.changes} user inventory entries.`,
-      );
-    }
-
     // Refresh items config after migration
     if (loadItemsConfig) await loadItemsConfig();
   } catch (err) {
@@ -1154,7 +1145,8 @@ async function swapDatabase() {
     await runInChannel(runtime, () => initDb(runtime));
   }
   await runInChannel(mainChannelRuntime, loadItemsConfig);
-  await refreshIdentityMappings();
+  // Run identity refresh in the background so Twitch IRC startup is never blocked
+  refreshIdentityMappings();
 }
 
 async function updateUserStat(username, field, amount) {
@@ -1592,7 +1584,8 @@ async function start() {
       );
     }
   };
-  await refreshIdentityMappings();
+  // Run identity refresh in the background so Twitch IRC startup is never blocked
+  refreshIdentityMappings();
 
   async function resolveCommandTarget(value, chatterName) {
     const login = await identityDirectory.resolve(value);

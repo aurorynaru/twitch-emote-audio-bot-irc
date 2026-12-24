@@ -107,15 +107,23 @@ export async function getLegacyIdentityObservations(db) {
 
 export async function refreshIdentities(directory, databases, fetchUsers) {
   const observations = (await Promise.all(databases.map(getLegacyIdentityObservations))).flat();
-  const ids = [...new Set(observations.map((row) => row.twitch_user_id))];
+  const aliasesById = new Map();
+  for (const row of observations) {
+    if (!row.twitch_user_id) continue;
+    let aliases = aliasesById.get(row.twitch_user_id);
+    if (!aliases) {
+      aliases = [];
+      aliasesById.set(row.twitch_user_id, aliases);
+    }
+    if (row.alias) aliases.push(row.alias);
+  }
+  const ids = [...aliasesById.keys()];
   const verifiedUsers = [];
   for (let index = 0; index < ids.length; index += 100) {
     const users = await fetchUsers(ids.slice(index, index + 100));
     verifiedUsers.push(...users);
     for (const user of users) {
-      await directory.observe(user, observations
-        .filter((row) => row.twitch_user_id === user.id)
-        .map((row) => row.alias).filter(Boolean));
+      await directory.observe(user, aliasesById.get(String(user.id)) || []);
     }
   }
   return verifiedUsers;
