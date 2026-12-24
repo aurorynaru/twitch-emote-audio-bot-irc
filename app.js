@@ -30,6 +30,13 @@ import {
   clearChatWarState,
   clearEmotes,
 } from "./routes.js";
+import {
+  initCommandLogsDb,
+  runWithCommandLogContext,
+  captureCommandLogResponse,
+  recordCommandLog,
+  getUserCommandLogs,
+} from "./command-logs.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1336,6 +1343,7 @@ setupRoutes(app, {
   getCurrentDbPath,
   getSoundsDir,
   adjustRecentChannelUserPoints,
+  getUserCommandLogs,
   channels: channelList.map(({ id, login, isMain }) => ({ id, login, isMain })),
   isStreamerLive: async () =>
     channelState.isStreamerLive ? await channelState.isStreamerLive() : false,
@@ -1501,6 +1509,7 @@ async function start() {
     await runInChannel(runtime, () => initDb(runtime));
   }
   await runInChannel(mainChannelRuntime, loadItemsConfig);
+  await initCommandLogsDb();
   console.log(
     `* SQLite databases initialized for ${channelList.length} channel(s)!`,
   );
@@ -1922,6 +1931,8 @@ async function start() {
         }
       }
 
+      captureCommandLogResponse(messageText);
+
       const token = await getAppAccessToken();
       const res = await fetch("https://api.twitch.tv/helix/chat/messages", {
         method: "POST",
@@ -2005,6 +2016,7 @@ async function start() {
       );
 
       if (res.status === 204) {
+        captureCommandLogResponse(`[Whisper] ${messageText}`);
         return true;
       } else {
         const errData = await res.text();
@@ -8575,6 +8587,7 @@ async function start() {
                 if (isOfflineOnly && isLive) {
                   return;
                 }
+                const originalChatText = chatText;
                 if (customAliasesMap.has(commandName)) {
                   const hasPermission =
                     event.badges &&
@@ -8747,6 +8760,12 @@ async function start() {
                     }
                   } else {
                     await sendChatMessage(alias.action);
+                    recordCommandLog({
+                      username: chatterName,
+                      channel: getCurrentChannelLogin(),
+                      command: originalChatText,
+                      response: alias.action,
+                    });
                     return;
                   }
                 }
@@ -8874,12 +8893,27 @@ async function start() {
 
                   // Whitelisted users get command permission only; isMod above
                   // (cooldown bypass) stays badge/broadcaster based.
-                  const success = await command.execute(
-                    args,
-                    chatterName,
-                    event,
-                    hasPermission || isAllowedUser(commandName, chatterName),
-                  );
+                  const { result: success, responses: loggedResponses } =
+                    await runWithCommandLogContext(() =>
+                      command.execute(
+                        args,
+                        chatterName,
+                        event,
+                        hasPermission || isAllowedUser(commandName, chatterName),
+                      ),
+                    );
+
+                  recordCommandLog({
+                    username: chatterName,
+                    channel: getCurrentChannelLogin(),
+                    command: originalChatText,
+                    response:
+                      loggedResponses.length > 0
+                        ? loggedResponses.join(" | ")
+                        : commandName === "!playsound" && success !== false
+                          ? "Played sound on overlay"
+                          : "",
+                  });
 
                   if (success !== false) {
                     if (cmdCd > 0)
@@ -8899,9 +8933,14 @@ async function start() {
                 if (chatText.toLowerCase() === "!showemote") {
                   const dynamicShowEmoteCost =
                     parseInt(globalConfig["cmd_!showemote_cost"], 10) || 0;
-                  await sendChatMessage(
-                    `Usage: !showemote <emote>  cost: ${dynamicShowEmoteCost} points (Modifiers cost extra)`,
-                  );
+                  const usageMsg = `Usage: !showemote <emote>  cost: ${dynamicShowEmoteCost} points (Modifiers cost extra)`;
+                  await sendChatMessage(usageMsg);
+                  recordCommandLog({
+                    username: chatterName,
+                    channel: getCurrentChannelLogin(),
+                    command: originalChatText,
+                    response: usageMsg,
+                  });
                   return;
                 } else if (chatText.toLowerCase().startsWith("!showemote ")) {
                   // if (!await isStreamerLive()) return;
@@ -9236,6 +9275,15 @@ async function start() {
 
                     userCooldowns.set(chatterName, now);
                     lastChatWideCommandTime = now;
+                  }
+
+                  if (broadcastTokens.length > 0) {
+                    recordCommandLog({
+                      username: chatterName,
+                      channel: getCurrentChannelLogin(),
+                      command: originalChatText,
+                      response: `Displayed ${broadcastTokens.length} emote${broadcastTokens.length === 1 ? "" : "s"} on overlay`,
+                    });
                   }
 
                   for (let b of broadcastTokens) {

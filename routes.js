@@ -98,6 +98,7 @@ export function setupRoutes(app, {
   getCurrentDbPath,
   getSoundsDir,
   adjustRecentChannelUserPoints,
+  getUserCommandLogs,
   channels = [],
   isStreamerLive
 }) {
@@ -1478,6 +1479,24 @@ export function setupRoutes(app, {
       }
 
       res.json({ success: true, inventory, activeEffects, userModifiers, pendingFish, spamProtectedUsers });
+    } catch (error) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  });
+
+  app.get('/api/dashboard/user-logs/:username', async (req, res) => {
+    try {
+      if (!getUserCommandLogs) {
+        return res.json({ success: true, logs: [] });
+      }
+      const username = (req.params.username || '').trim();
+      if (!username) {
+        return res.status(400).json({ success: false, error: 'Username is required' });
+      }
+      const limit = Math.max(1, Math.min(100, parseInt(req.query.limit, 10) || 100));
+      const channel = req.query.channel ? String(req.query.channel).trim() : null;
+      const logs = await getUserCommandLogs(username, { limit, channel });
+      res.json({ success: true, logs });
     } catch (error) {
       res.status(500).json({ success: false, error: error.message });
     }
