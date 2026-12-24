@@ -105,7 +105,12 @@ export async function getLegacyIdentityObservations(db) {
   return observations;
 }
 
-export async function refreshIdentities(directory, databases, fetchUsers) {
+export async function refreshIdentities(
+  directory,
+  databases,
+  fetchUsers,
+  { batchDelayMs = 0 } = {},
+) {
   const observations = (await Promise.all(databases.map(getLegacyIdentityObservations))).flat();
   const aliasesById = new Map();
   for (const row of observations) {
@@ -120,6 +125,9 @@ export async function refreshIdentities(directory, databases, fetchUsers) {
   const ids = [...aliasesById.keys()];
   const verifiedUsers = [];
   for (let index = 0; index < ids.length; index += 100) {
+    if (index > 0 && batchDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, batchDelayMs));
+    }
     const users = await fetchUsers(ids.slice(index, index + 100));
     verifiedUsers.push(...users);
     for (const user of users) {

@@ -1561,7 +1561,13 @@ async function start() {
     return response;
   }
 
+  let isRefreshingIdentities = false;
+  const IDENTITY_REFRESH_INTERVAL_MS = 3 * 24 * 60 * 60 * 1000; // 3 days
+  const IDENTITY_BATCH_DELAY_MS = 250; // <= 240 req/min (well under Twitch's 800/min Helix limit)
+
   refreshIdentityMappings = async () => {
+    if (isRefreshingIdentities) return;
+    isRefreshingIdentities = true;
     try {
       await refreshIdentities(
         identityDirectory,
@@ -1569,23 +1575,56 @@ async function start() {
         async (ids) => {
           const query = new URLSearchParams();
           ids.forEach((id) => query.append("id", id));
-          const response = await botHelixGet(
-            `https://api.twitch.tv/helix/users?${query}`,
+          const url = `https://api.twitch.tv/helix/users?${query}`;
+          let response = await botHelixGet(url);
+
+          // Respect Twitch Helix rate limit headers / 429 responses
+          const remaining = parseInt(
+            response.headers.get("ratelimit-remaining") || "",
+            10,
           );
+          const resetSec = parseInt(
+            response.headers.get("ratelimit-reset") || "",
+            10,
+          );
+
+          if (response.status === 429) {
+            const waitMs = Math.max(
+              2000,
+              resetSec ? resetSec * 1000 - Date.now() + 1000 : 15000,
+            );
+            console.log(
+              `* Twitch identity refresh hit 429; pausing ${Math.ceil(waitMs / 1000)}s...`,
+            );
+            await new Promise((resolve) => setTimeout(resolve, waitMs));
+            response = await botHelixGet(url);
+          } else if (!Number.isNaN(remaining) && remaining < 50 && resetSec) {
+            const waitMs = Math.max(1000, resetSec * 1000 - Date.now() + 1000);
+            await new Promise((resolve) => setTimeout(resolve, waitMs));
+          }
+
           if (!response.ok)
             throw new Error(`Twitch returned ${response.status}`);
           return (await response.json()).data || [];
         },
+        { batchDelayMs: IDENTITY_BATCH_DELAY_MS },
       );
     } catch (error) {
       console.error(
         "! Could not refresh saved Twitch identities:",
         error.message,
       );
+    } finally {
+      isRefreshingIdentities = false;
     }
   };
-  // Run identity refresh in the background so Twitch IRC startup is never blocked
+  // Run identity refresh in the background so Twitch IRC startup is never blocked,
+  // and auto-refresh every 3 days to pick up username/display-name changes.
   refreshIdentityMappings();
+  const identityRefreshTimer = setInterval(() => {
+    refreshIdentityMappings();
+  }, IDENTITY_REFRESH_INTERVAL_MS);
+  if (identityRefreshTimer.unref) identityRefreshTimer.unref();
 
   async function resolveCommandTarget(value, chatterName) {
     const login = await identityDirectory.resolve(value);
