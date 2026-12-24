@@ -99,6 +99,7 @@ export function setupRoutes(app, {
   getSoundsDir,
   adjustRecentChannelUserPoints,
   getUserCommandLogs,
+  thirdPartyEmotes,
   channels = [],
   isStreamerLive
 }) {
@@ -1434,10 +1435,26 @@ export function setupRoutes(app, {
 
         return u;
       });
-      // emote_stats also holds chat usage counts (!emotecount); the leaderboard
-      // only shows emotes that have been in a chat war
-      const emoteStats = await db.all('SELECT * FROM emote_stats WHERE chatwar_battles > 0');
-      res.json({ success: true, userStats, emoteStats });
+      // emote_stats holds both chatwar stats and chat usage counts (!emotecount)
+      const resolveEmoteUrl = (row) =>
+        row.emote_url || (thirdPartyEmotes && thirdPartyEmotes.get(row.emote)?.url) || null;
+
+      const emoteStatsRaw = await db.all('SELECT * FROM emote_stats WHERE chatwar_battles > 0');
+      const emoteStats = emoteStatsRaw.map(row => ({
+        ...row,
+        url: resolveEmoteUrl(row),
+      }));
+
+      const emoteUsageRaw = await db.all(
+        'SELECT emote, COALESCE(usage_count, 0) AS usage_count, emote_url FROM emote_stats WHERE usage_count > 0 ORDER BY usage_count DESC'
+      );
+      const emoteUsageStats = emoteUsageRaw.map(row => ({
+        emote: row.emote,
+        usage_count: row.usage_count,
+        url: resolveEmoteUrl(row),
+      }));
+
+      res.json({ success: true, userStats, emoteStats, emoteUsageStats });
     } catch (error) {
       res.status(500).json({ success: false, error: error.message });
     }
@@ -1487,7 +1504,7 @@ export function setupRoutes(app, {
   app.get('/api/dashboard/user-logs/:username', async (req, res) => {
     try {
       if (!getUserCommandLogs) {
-        return res.json({ success: true, logs: [] });
+        return res.json({ success: true, logs: [], emotes: {} });
       }
       const username = (req.params.username || '').trim();
       if (!username) {
@@ -1496,7 +1513,51 @@ export function setupRoutes(app, {
       const limit = Math.max(1, Math.min(100, parseInt(req.query.limit, 10) || 100));
       const channel = req.query.channel ? String(req.query.channel).trim() : null;
       const logs = await getUserCommandLogs(username, { limit, channel });
-      res.json({ success: true, logs });
+
+      // Resolve emote image URLs for any emotes appearing in the returned logs
+      const emotes = {};
+      const candidateTokens = new Set();
+      for (const log of logs) {
+        for (const field of [log.command, log.response]) {
+          if (!field) continue;
+          for (const raw of String(field).split(/\s+/)) {
+            if (!raw) continue;
+            candidateTokens.add(raw);
+            const stripped = raw.replace(/^[^A-Za-z0-9_]+|[^A-Za-z0-9_]+$/g, '');
+            if (stripped && stripped !== raw) candidateTokens.add(stripped);
+          }
+        }
+      }
+
+      const missingTokens = [];
+      for (const token of candidateTokens) {
+        const tp = thirdPartyEmotes && thirdPartyEmotes.get(token);
+        if (tp && tp.url) {
+          emotes[token] = tp.url;
+        } else {
+          missingTokens.push(token);
+        }
+      }
+
+      const db = getDb();
+      if (db && missingTokens.length > 0) {
+        const chunkSize = 200;
+        for (let i = 0; i < missingTokens.length; i += chunkSize) {
+          const chunk = missingTokens.slice(i, i + chunkSize);
+          const placeholders = chunk.map(() => '?').join(',');
+          const rows = await db.all(
+            `SELECT emote, emote_url FROM emote_stats WHERE emote_url IS NOT NULL AND emote IN (${placeholders})`,
+            chunk
+          );
+          for (const row of rows) {
+            if (row.emote && row.emote_url) {
+              emotes[row.emote] = row.emote_url;
+            }
+          }
+        }
+      }
+
+      res.json({ success: true, logs, emotes });
     } catch (error) {
       res.status(500).json({ success: false, error: error.message });
     }

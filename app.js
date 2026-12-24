@@ -511,6 +511,7 @@ const recentMassGifters = createChannelSetProxy("recentMassGifters");
 const thirdPartyEmotes = createChannelMapProxy("thirdPartyEmotes");
 // Emote usage counts not yet saved to emote_stats (emote name -> count)
 const pendingEmoteCounts = createChannelMapProxy("pendingEmoteCounts");
+const pendingEmoteUrls = createChannelMapProxy("pendingEmoteUrls");
 
 const duelWinMessages = [
   "{winner} absolutely destroyed {loser} and took their {amount} points!",
@@ -912,6 +913,10 @@ async function initDb(runtime = getChannelRuntime()) {
     await db.exec(
       "ALTER TABLE emote_stats ADD COLUMN usage_count INTEGER DEFAULT 0",
     );
+  } catch (err) {}
+
+  try {
+    await db.exec("ALTER TABLE emote_stats ADD COLUMN emote_url TEXT");
   } catch (err) {}
 
   await db.exec(`
@@ -1336,6 +1341,7 @@ setupRoutes(app, {
   getSoundsDir,
   adjustRecentChannelUserPoints,
   getUserCommandLogs,
+  thirdPartyEmotes,
   channels: channelList.map(({ id, login, isMain }) => ({ id, login, isMain })),
   isStreamerLive: async () =>
     channelState.isStreamerLive ? await channelState.isStreamerLive() : false,
@@ -2117,6 +2123,8 @@ async function start() {
     pendingActivityUpdates.clear();
     const emoteCounts = Array.from(pendingEmoteCounts.entries());
     pendingEmoteCounts.clear();
+    const emoteUrls = new Map(pendingEmoteUrls.entries());
+    pendingEmoteUrls.clear();
 
     try {
       await db.exec("BEGIN TRANSACTION");
@@ -2168,10 +2176,13 @@ async function start() {
 
       // Emote usage counts for !emotecount
       for (const [emote, count] of emoteCounts) {
+        const emoteUrl = emoteUrls.get(emote) || null;
         await db.run(
-          `INSERT INTO emote_stats (emote, usage_count) VALUES (?, ?)
-           ON CONFLICT(emote) DO UPDATE SET usage_count = COALESCE(emote_stats.usage_count, 0) + excluded.usage_count`,
-          [emote, count],
+          `INSERT INTO emote_stats (emote, usage_count, emote_url) VALUES (?, ?, ?)
+           ON CONFLICT(emote) DO UPDATE SET
+             usage_count = COALESCE(emote_stats.usage_count, 0) + excluded.usage_count,
+             emote_url = COALESCE(excluded.emote_url, emote_stats.emote_url)`,
+          [emote, count, emoteUrl],
         );
       }
       await db.exec("COMMIT");
@@ -8207,18 +8218,29 @@ async function start() {
                       emoteSourceText,
                       tags["emotes"],
                     )) {
-                      const names =
-                        fragment.type === "emote"
-                          ? [fragment.text]
-                          : fragment.text
-                              .split(/\s+/)
-                              .filter((word) => thirdPartyEmotes.has(word));
-                      for (const name of names) {
+                      if (fragment.type === "emote") {
+                        const name = fragment.text;
                         if (!name) continue;
                         pendingEmoteCounts.set(
                           name,
                           (pendingEmoteCounts.get(name) || 0) + 1,
                         );
+                        if (fragment.emote?.id) {
+                          pendingEmoteUrls.set(
+                            name,
+                            `https://static-cdn.jtvnw.net/emoticons/v2/${fragment.emote.id}/default/dark/2.0`,
+                          );
+                        }
+                      } else {
+                        for (const word of fragment.text.split(/\s+/)) {
+                          if (!word || !thirdPartyEmotes.has(word)) continue;
+                          pendingEmoteCounts.set(
+                            word,
+                            (pendingEmoteCounts.get(word) || 0) + 1,
+                          );
+                          const tpUrl = thirdPartyEmotes.get(word)?.url;
+                          if (tpUrl) pendingEmoteUrls.set(word, tpUrl);
+                        }
                       }
                     }
                   }
