@@ -488,6 +488,7 @@ const commandConfigSchema = {
   "!psvolume": ["cooldown"],
   "!lastseen": ["cost", "cooldown"],
   "!emotecount": ["cost", "cooldown"],
+  "!epm": ["cost", "cooldown"],
   "!disableemote": ["cooldown"],
   "!enableemote": ["cooldown"],
   "!disablemodifier": ["cooldown"],
@@ -513,6 +514,8 @@ const twitchEmoteUrls = createChannelMapProxy("twitchEmoteUrls");
 // Emote usage counts not yet saved to emote_stats (emote name -> count)
 const pendingEmoteCounts = createChannelMapProxy("pendingEmoteCounts");
 const pendingEmoteUrls = createChannelMapProxy("pendingEmoteUrls");
+// Sliding 1-minute timestamps per emote (counted once per message) for !epm
+const recentEmoteTimestamps = createChannelMapProxy("recentEmoteTimestamps");
 
 const duelWinMessages = [
   "{winner} absolutely destroyed {loser} and took their {amount} points!",
@@ -2220,6 +2223,17 @@ async function start() {
     } catch (e) {
       console.error("Batch chat update failed:", e);
       await db.exec("ROLLBACK");
+    }
+
+    // Prune !epm sliding window entries older than 60s
+    const epmCutoff = Date.now() - 60000;
+    for (const [emote, timestamps] of recentEmoteTimestamps.entries()) {
+      const fresh = timestamps.filter((ts) => ts >= epmCutoff);
+      if (fresh.length === 0) {
+        recentEmoteTimestamps.delete(emote);
+      } else if (fresh.length !== timestamps.length) {
+        recentEmoteTimestamps.set(emote, fresh);
+      }
     }
   }, 10000);
 
@@ -6780,6 +6794,65 @@ async function start() {
         );
       },
     },
+    "!epm": {
+      cost: 0,
+      execute: async (args) => {
+        const now = Date.now();
+        const cutoff = now - 60000;
+
+        // Prune expired timestamps so counts are exact
+        for (const [name, timestamps] of recentEmoteTimestamps.entries()) {
+          const fresh = timestamps.filter((ts) => ts >= cutoff);
+          if (fresh.length === 0) {
+            recentEmoteTimestamps.delete(name);
+          } else if (fresh.length !== timestamps.length) {
+            recentEmoteTimestamps.set(name, fresh);
+          }
+        }
+
+        let emote = (args[0] || "").trim();
+        if (!emote) {
+          const top = Array.from(recentEmoteTimestamps.entries())
+            .map(([name, timestamps]) => [name, timestamps.length])
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 5);
+          if (top.length === 0) {
+            await sendChatMessage(`No emotes have been used in the last minute.`);
+            return;
+          }
+          await sendChatMessage(
+            `Top emotes (last 1m): ${top.map(([name, cnt]) => `${name} (${cnt})`).join(", ")}`,
+          );
+          return;
+        }
+
+        let list = recentEmoteTimestamps.get(emote);
+        if (!list) {
+          // Case-insensitive fallback if no exact match
+          let bestName = null;
+          let bestCount = 0;
+          const lower = emote.toLowerCase();
+          for (const [name, timestamps] of recentEmoteTimestamps.entries()) {
+            if (name.toLowerCase() === lower && timestamps.length > bestCount) {
+              bestName = name;
+              bestCount = timestamps.length;
+              list = timestamps;
+            }
+          }
+          if (bestName) emote = bestName;
+        }
+
+        const count = list ? list.length : 0;
+        if (count === 0) {
+          await sendChatMessage(`${emote} hasn't been used in the last minute.`);
+          return;
+        }
+
+        await sendChatMessage(
+          `${emote} has been used in ${count.toLocaleString("en-US")} ${count === 1 ? "message" : "messages"} in the last minute.`,
+        );
+      },
+    },
     "!addcommand": {
       cost: 0,
       execute: async (args, chatterName, event, hasPermission) => {
@@ -8245,6 +8318,7 @@ async function start() {
                     )
                       ? lastSeenText
                       : messageText;
+                    const seenEmotesForEpm = new Set();
                     for (const fragment of buildFragmentsFromIrc(
                       emoteSourceText,
                       tags["emotes"],
@@ -8252,6 +8326,7 @@ async function start() {
                       if (fragment.type === "emote") {
                         const name = fragment.text;
                         if (!name) continue;
+                        seenEmotesForEpm.add(name);
                         pendingEmoteCounts.set(
                           name,
                           (pendingEmoteCounts.get(name) || 0) + 1,
@@ -8265,6 +8340,7 @@ async function start() {
                       } else {
                         for (const word of fragment.text.split(/\s+/)) {
                           if (!word || !thirdPartyEmotes.has(word)) continue;
+                          seenEmotesForEpm.add(word);
                           pendingEmoteCounts.set(
                             word,
                             (pendingEmoteCounts.get(word) || 0) + 1,
@@ -8272,6 +8348,18 @@ async function start() {
                           const tpUrl = thirdPartyEmotes.get(word)?.url;
                           if (tpUrl) pendingEmoteUrls.set(word, tpUrl);
                         }
+                      }
+                    }
+
+                    if (seenEmotesForEpm.size > 0) {
+                      const epmNow = Date.now();
+                      for (const name of seenEmotesForEpm) {
+                        let list = recentEmoteTimestamps.get(name);
+                        if (!list) {
+                          list = [];
+                          recentEmoteTimestamps.set(name, list);
+                        }
+                        list.push(epmNow);
                       }
                     }
                   }
