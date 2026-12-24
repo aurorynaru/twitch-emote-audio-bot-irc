@@ -808,7 +808,8 @@ export function setupRoutes(app, {
   app.delete('/api/admin/items/:name', adminAuth, async (req, res) => {
     try {
       const db = getDb();
-      await db.run('DELETE FROM items WHERE name = ?', [req.params.name]);
+      await db.run('DELETE FROM items WHERE name COLLATE NOCASE = ?', [req.params.name]);
+      await db.run('DELETE FROM user_inventory WHERE item_name COLLATE NOCASE = ?', [req.params.name]);
       await logAudit(req.adminUser ? req.adminUser.username : 'admin', 'delete_item', req.params.name, '', '');
       if (loadItemsConfig) await loadItemsConfig();
       res.json({ success: true, message: 'Item deleted.' });
