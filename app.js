@@ -509,6 +509,7 @@ const spamWarnings = createChannelMapProxy("spamWarnings");
 const userSpamHistory = createChannelMapProxy("userSpamHistory");
 const recentMassGifters = createChannelSetProxy("recentMassGifters");
 const thirdPartyEmotes = createChannelMapProxy("thirdPartyEmotes");
+const twitchEmoteUrls = createChannelMapProxy("twitchEmoteUrls");
 // Emote usage counts not yet saved to emote_stats (emote name -> count)
 const pendingEmoteCounts = createChannelMapProxy("pendingEmoteCounts");
 const pendingEmoteUrls = createChannelMapProxy("pendingEmoteUrls");
@@ -1342,6 +1343,7 @@ setupRoutes(app, {
   adjustRecentChannelUserPoints,
   getUserCommandLogs,
   thirdPartyEmotes,
+  twitchEmoteUrls,
   channels: channelList.map(({ id, login, isMain }) => ({ id, login, isMain })),
   isStreamerLive: async () =>
     channelState.isStreamerLive ? await channelState.isStreamerLive() : false,
@@ -2070,10 +2072,39 @@ async function start() {
     }
   }
 
+  async function loadTwitchEmotes(broadcasterId) {
+    try {
+      twitchEmoteUrls.clear();
+      const endpoints = [
+        "https://api.twitch.tv/helix/chat/emotes/global",
+        `https://api.twitch.tv/helix/chat/emotes?broadcaster_id=${encodeURIComponent(broadcasterId)}`,
+      ];
+      for (const url of endpoints) {
+        const res = await botHelixGet(url);
+        if (!res.ok) continue;
+        const json = await res.json();
+        for (const emote of json.data || []) {
+          if (emote.name && emote.id) {
+            twitchEmoteUrls.set(
+              emote.name,
+              `https://static-cdn.jtvnw.net/emoticons/v2/${emote.id}/default/dark/2.0`,
+            );
+          }
+        }
+      }
+      console.log(
+        `* Loaded ${twitchEmoteUrls.size} Twitch emote URLs for dashboard display.`,
+      );
+    } catch (err) {
+      console.error("! Failed to load Twitch emote URLs:", err.message);
+    }
+  }
+
   for (const runtime of channelList) {
-    await runInChannel(runtime, () =>
-      loadThirdPartyEmotes(runtime.broadcasterId),
-    );
+    await runInChannel(runtime, async () => {
+      await loadThirdPartyEmotes(runtime.broadcasterId);
+      await loadTwitchEmotes(runtime.broadcasterId);
+    });
   }
 
   // Pajbot-style snapshot rewards: at each configured interval, everyone in

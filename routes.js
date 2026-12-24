@@ -100,6 +100,7 @@ export function setupRoutes(app, {
   adjustRecentChannelUserPoints,
   getUserCommandLogs,
   thirdPartyEmotes,
+  twitchEmoteUrls,
   channels = [],
   isStreamerLive
 }) {
@@ -1437,7 +1438,10 @@ export function setupRoutes(app, {
       });
       // emote_stats holds both chatwar stats and chat usage counts (!emotecount)
       const resolveEmoteUrl = (row) =>
-        row.emote_url || (thirdPartyEmotes && thirdPartyEmotes.get(row.emote)?.url) || null;
+        row.emote_url ||
+        (thirdPartyEmotes && thirdPartyEmotes.get(row.emote)?.url) ||
+        (twitchEmoteUrls && twitchEmoteUrls.get(row.emote)) ||
+        null;
 
       const emoteStatsRaw = await db.all('SELECT * FROM emote_stats WHERE chatwar_battles > 0');
       const emoteStats = emoteStatsRaw.map(row => ({
@@ -1532,8 +1536,11 @@ export function setupRoutes(app, {
       const missingTokens = [];
       for (const token of candidateTokens) {
         const tp = thirdPartyEmotes && thirdPartyEmotes.get(token);
+        const tw = twitchEmoteUrls && twitchEmoteUrls.get(token);
         if (tp && tp.url) {
           emotes[token] = tp.url;
+        } else if (tw) {
+          emotes[token] = tw;
         } else {
           missingTokens.push(token);
         }
