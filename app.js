@@ -45,6 +45,7 @@ import {
   syncLevelCapMilestones,
   clampAllUsersToLevelCap,
 } from "./level-cap.js";
+import { evaluateRaffleEligibility } from "./raffle-guard.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -810,6 +811,18 @@ async function initDb(runtime = getChannelRuntime()) {
   // Last non-command chat message, for !lastseen (per channel)
   try {
     await db.exec("ALTER TABLE users ADD COLUMN last_chat_text TEXT");
+  } catch (err) {}
+
+  try {
+    await db.exec("ALTER TABLE users ADD COLUMN real_chat_count INTEGER DEFAULT 0");
+  } catch (err) {}
+
+  try {
+    await db.exec("ALTER TABLE users ADD COLUMN last_real_chat_time INTEGER DEFAULT 0");
+  } catch (err) {}
+
+  try {
+    await db.exec("ALTER TABLE users ADD COLUMN twitch_created_at INTEGER DEFAULT 0");
   } catch (err) {}
 
   try {
@@ -2086,6 +2099,7 @@ async function start() {
   }
 
   const userIdCache = new Map();
+  const userCreatedAtCache = new Map();
 
   async function getUserIdByUsername(username) {
     username = await identityDirectory.resolve(username);
@@ -2100,10 +2114,124 @@ async function start() {
         await identityDirectory.observe(data.data[0]);
         const id = data.data[0].id;
         userIdCache.set(username, id);
+        if (data.data[0].created_at) {
+          const createdMs = Date.parse(data.data[0].created_at);
+          if (!Number.isNaN(createdMs) && createdMs > 0) {
+            userCreatedAtCache.set(username, createdMs);
+          }
+        }
         return id;
       }
     }
     return null;
+  }
+
+  async function getTwitchAccountCreatedAt(username) {
+    if (!username) return null;
+    const normalized = String(username).trim().toLowerCase();
+    if (userCreatedAtCache.has(normalized)) {
+      return userCreatedAtCache.get(normalized);
+    }
+    try {
+      const row = await db.get(
+        "SELECT twitch_created_at FROM users WHERE username = ?",
+        [normalized],
+      );
+      if (row && row.twitch_created_at > 0) {
+        userCreatedAtCache.set(normalized, row.twitch_created_at);
+        return row.twitch_created_at;
+      }
+      const res = await botHelixGet(
+        `https://api.twitch.tv/helix/users?login=${encodeURIComponent(normalized)}`,
+      );
+      if (res.ok) {
+        const data = await res.json();
+        if (data.data && data.data.length > 0) {
+          await identityDirectory.observe(data.data[0]);
+          const createdMs = Date.parse(data.data[0].created_at || "");
+          if (!Number.isNaN(createdMs) && createdMs > 0) {
+            userCreatedAtCache.set(normalized, createdMs);
+            await db.run(
+              "UPDATE users SET twitch_created_at = ? WHERE username = ?",
+              [createdMs, normalized],
+            );
+            return createdMs;
+          }
+        }
+      }
+    } catch (err) {
+      console.error(
+        `! Failed to fetch Twitch account age for ${normalized}:`,
+        err.message,
+      );
+    }
+    return null;
+  }
+
+  async function checkAntiAltEligibility(username, isMod = false) {
+    const blacklistRaw = globalConfig["raffle_blacklist"] || "";
+    const whitelistRaw = globalConfig["raffle_whitelist"] || "";
+    const minAccountAgeDays =
+      parseInt(globalConfig["raffle_min_account_age_days"] || "0", 10) || 0;
+    const minRealChatMessages =
+      parseInt(globalConfig["raffle_min_real_chat_messages"] || "0", 10) || 0;
+    const realChatWindowDays =
+      parseInt(globalConfig["raffle_real_chat_window_days"] || "0", 10) || 0;
+
+    let accountCreatedAtMs = null;
+    if (minAccountAgeDays > 0 && !isMod) {
+      accountCreatedAtMs = await getTwitchAccountCreatedAt(username);
+    }
+
+    let realChatMessageCount = 0;
+    let lastRealChatTimeMs = 0;
+    if ((minRealChatMessages > 0 || realChatWindowDays > 0) && !isMod) {
+      const pending = pendingActivityUpdates.get(username);
+      const row = await db.get(
+        "SELECT real_chat_count, last_real_chat_time, last_chat_text, last_chat_text_time FROM users WHERE username = ?",
+        [username],
+      );
+      realChatMessageCount =
+        ((row && row.real_chat_count) || 0) +
+        ((pending && pending.realChatDelta) || 0);
+      lastRealChatTimeMs = Math.max(
+        (row && row.last_real_chat_time) || 0,
+        (pending && pending.lastRealChatTime) || 0,
+      );
+      // Grace for existing chatters who already have a non-command last_chat_text saved from before real_chat_count existed
+      if (
+        realChatMessageCount === 0 &&
+        row &&
+        row.last_chat_text &&
+        !String(row.last_chat_text).trim().startsWith("!")
+      ) {
+        realChatMessageCount = 1;
+        if (!lastRealChatTimeMs && row.last_chat_text_time) {
+          lastRealChatTimeMs = row.last_chat_text_time;
+        }
+      }
+    }
+
+    return evaluateRaffleEligibility({
+      username,
+      isMod,
+      blacklistRaw,
+      whitelistRaw,
+      minAccountAgeDays,
+      accountCreatedAtMs,
+      minRealChatMessages,
+      realChatMessageCount,
+      realChatWindowDays,
+      lastRealChatTimeMs,
+    });
+  }
+
+  function isDuelAntiAltEnabled() {
+    const raw = globalConfig["duel_anti_alt_enabled"];
+    return (
+      raw === undefined ||
+      (String(raw).toLowerCase() !== "false" && String(raw) !== "0")
+    );
   }
 
   async function sendWhisper(username, messageText, autoFallback = true) {
@@ -2242,19 +2370,23 @@ async function start() {
       await db.exec("BEGIN TRANSACTION");
       for (const [username, data] of updates) {
         await db.run(
-          `INSERT INTO users (username, points, last_message_time, true_last_chat_time, last_chat_text, last_chat_text_time)
-           VALUES (?, 0, ?, ?, ?, ?)
+          `INSERT INTO users (username, points, last_message_time, true_last_chat_time, last_chat_text, last_chat_text_time, real_chat_count, last_real_chat_time)
+           VALUES (?, 0, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(username) DO UPDATE SET
              last_message_time = CASE WHEN ? THEN excluded.last_message_time ELSE users.last_message_time END,
              true_last_chat_time = excluded.true_last_chat_time,
              last_chat_text = COALESCE(excluded.last_chat_text, users.last_chat_text),
-             last_chat_text_time = CASE WHEN excluded.last_chat_text IS NOT NULL THEN excluded.last_chat_text_time ELSE users.last_chat_text_time END`,
+             last_chat_text_time = CASE WHEN excluded.last_chat_text IS NOT NULL THEN excluded.last_chat_text_time ELSE users.last_chat_text_time END,
+             real_chat_count = COALESCE(users.real_chat_count, 0) + excluded.real_chat_count,
+             last_real_chat_time = CASE WHEN excluded.last_real_chat_time > 0 THEN excluded.last_real_chat_time ELSE users.last_real_chat_time END`,
           [
             username,
             data.lastMessageTime,
             data.trueLastChatTime,
             data.lastChatText ?? null,
             data.lastChatTextTime || 0,
+            data.realChatDelta || 0,
+            data.lastRealChatTime || 0,
             data.awardedPoints ? 1 : 0,
           ],
         );
@@ -3139,7 +3271,6 @@ async function start() {
               "point_shield",
               "point_defense",
               "duel_shield",
-              "duel_win_boost",
               "gamble_multiplier",
               "golden_ticket",
               "raffle_ticket_multiplier",
@@ -3154,19 +3285,23 @@ async function start() {
               [
                 "instant_points",
                 "global_point_drain",
-                "global_point_boost",
-                "tax_collector",
                 "steal_points",
                 "destroy_points_target",
               ].includes(rolledEffect)
             ) {
               itemConfig.effectValue = Math.floor(Math.random() * 3401) + 100;
               itemConfig.isPercentage = false;
+            } else if (rolledEffect === "tax_collector") {
+              itemConfig.effectValue = Number(
+                (Math.random() * 0.04 + 0.01).toFixed(2),
+              );
+              itemConfig.isPercentage = false;
             } else if (
               [
                 "point_defense",
                 "duel_shield",
                 "point_shield",
+                "global_point_boost",
                 "global_point_debuff",
                 "personal_point_debuff_target",
               ].includes(rolledEffect)
@@ -3178,7 +3313,6 @@ async function start() {
             } else if (
               [
                 "personal_point_boost",
-                "duel_win_boost",
                 "gamble_multiplier",
                 "raffle_ticket_multiplier",
                 "personal_xp_boost",
@@ -3203,6 +3337,8 @@ async function start() {
 
             if (
               [
+                "global_point_boost",
+                "tax_collector",
                 "global_point_debuff",
                 "personal_point_debuff_target",
                 "personal_point_boost",
@@ -4766,6 +4902,43 @@ async function start() {
           return false;
         }
 
+        if (
+          typeof isDuelAntiAltEnabled === "function" &&
+          isDuelAntiAltEnabled()
+        ) {
+          const isMod = hasPermission || chatterName === TARGET_CHANNEL;
+          const challengerCheck = await checkAntiAltEligibility(
+            chatterName,
+            isMod,
+          );
+          if (!challengerCheck.allowed) {
+            console.log(
+              `[DUEL BLOCKED] ${chatterName} denied from !duel (${challengerCheck.reason})`,
+            );
+            await sendWhisper(
+              chatterName,
+              `you do not meet the account age or chat activity requirements to duel.`,
+              true,
+            );
+            return false;
+          }
+          const targetCheck = await checkAntiAltEligibility(
+            target,
+            target === TARGET_CHANNEL,
+          );
+          if (!targetCheck.allowed) {
+            console.log(
+              `[DUEL BLOCKED] target ${target} denied from !duel (${targetCheck.reason})`,
+            );
+            await sendWhisper(
+              chatterName,
+              `${target} does not meet the account age or chat activity requirements to duel.`,
+              true,
+            );
+            return false;
+          }
+        }
+
         const amountInput = args[1].toLowerCase();
         let betAmount = 0;
 
@@ -4974,6 +5147,27 @@ async function start() {
         clearTimeout(duel.timeoutId);
         activeDuels.delete(chatterName);
 
+        if (
+          typeof isDuelAntiAltEnabled === "function" &&
+          isDuelAntiAltEnabled()
+        ) {
+          const isMod = hasPermission || chatterName === TARGET_CHANNEL;
+          const accepterCheck = await checkAntiAltEligibility(
+            chatterName,
+            isMod,
+          );
+          if (!accepterCheck.allowed) {
+            await db.run(
+              "UPDATE users SET points = points + ? WHERE username = ?",
+              [duel.amount, duel.challenger],
+            );
+            console.log(
+              `[DUEL BLOCKED] ${chatterName} denied from !acceptduel (${accepterCheck.reason})`,
+            );
+            return false;
+          }
+        }
+
         const user = await db.get(
           "SELECT points FROM users WHERE username = ?",
           chatterName,
@@ -5082,6 +5276,27 @@ async function start() {
         const duel = activeDuels.get(chatterName);
         clearTimeout(duel.timeoutId);
         activeDuels.delete(chatterName);
+
+        if (
+          typeof isDuelAntiAltEnabled === "function" &&
+          isDuelAntiAltEnabled()
+        ) {
+          const isMod = hasPermission || chatterName === TARGET_CHANNEL;
+          const accepterCheck = await checkAntiAltEligibility(
+            chatterName,
+            isMod,
+          );
+          if (!accepterCheck.allowed) {
+            await db.run(
+              "UPDATE users SET points = points + ? WHERE username = ?",
+              [duel.amount, duel.challenger],
+            );
+            console.log(
+              `[DUEL BLOCKED] ${chatterName} denied from !acceptduel (${accepterCheck.reason})`,
+            );
+            return false;
+          }
+        }
 
         await db.run(
           "UPDATE users SET points = points + ? WHERE username = ?",
@@ -7684,6 +7899,16 @@ async function start() {
           return;
         }
 
+        const isMod = hasPermission || chatterName === TARGET_CHANNEL;
+        const eligibility = await checkAntiAltEligibility(chatterName, isMod);
+
+        if (!eligibility.allowed) {
+          console.log(
+            `[RAFFLE BLOCKED] ${chatterName} denied from !join (${eligibility.reason})`,
+          );
+          return false;
+        }
+
         activeRaffle.users.add(chatterName);
       },
     },
@@ -8481,6 +8706,14 @@ async function start() {
                   }
 
                   if (lastSeenText && !lastSeenText.startsWith("!")) {
+                    const realChatRecord =
+                      pendingActivityUpdates.get(chatterName);
+                    if (realChatRecord) {
+                      realChatRecord.realChatDelta =
+                        (realChatRecord.realChatDelta || 0) + 1;
+                      realChatRecord.lastRealChatTime = now;
+                    }
+
                     // Count every emote in the message for !emotecount:
                     // Twitch emotes from the IRC tag, 7TV/BTTV/FFZ by word
                     // For /me, Twitch emote positions skip the ACTION wrapper
