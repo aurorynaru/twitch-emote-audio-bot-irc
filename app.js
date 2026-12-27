@@ -1084,7 +1084,24 @@ async function initDb(runtime = getChannelRuntime()) {
     await db.run(
       "UPDATE users SET points = CAST(points AS INTEGER) WHERE typeof(points) != 'integer'",
     );
-    console.log("* Ensured all user points are integers.");
+    const statIntCols = [
+      "duels_points_won",
+      "duels_points_lost",
+      "raffles_points_won",
+      "gamble_points_won",
+      "gamble_points_lost",
+      "bets_points_bet",
+      "bets_points_won",
+      "bets_points_lost",
+      "chatwar_spent",
+      "chatwar_lost",
+    ];
+    for (const col of statIntCols) {
+      await db.run(
+        `UPDATE user_stats SET ${col} = CAST(${col} AS INTEGER) WHERE typeof(${col}) != 'integer' AND ${col} IS NOT NULL`,
+      );
+    }
+    console.log("* Ensured all user points and stats are integers.");
 
     try {
       await db.run(
@@ -1196,10 +1213,11 @@ async function swapDatabase() {
 
 async function updateUserStat(username, field, amount) {
   if (!db || !username || !field) return;
+  const intAmount = Math.floor(Number(amount) || 0);
   try {
     await db.run(
       `INSERT INTO user_stats (username, ${field}) VALUES (?, ?) ON CONFLICT(username) DO UPDATE SET ${field} = ${field} + ?`,
-      [username, amount, amount],
+      [username, intAmount, intAmount],
     );
   } catch (err) {
     console.error(

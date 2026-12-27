@@ -1423,28 +1423,29 @@ export function setupRoutes(app, {
       const userStats = userStatsRaw.map(u => {
         u.level = Math.floor(Math.sqrt((u.xp || 0) / levelBase)) + 1;
         
-        // Ensure stats default to 0 if they were NULL (because the user isn't in user_stats table yet)
-        u.duels_played = u.duels_played || 0;
-        u.duels_won = u.duels_won || 0;
-        u.duels_lost = u.duels_lost || 0;
-        u.duels_points_won = u.duels_points_won || 0;
-        u.duels_points_lost = u.duels_points_lost || 0;
-        u.raffles_joined = u.raffles_joined || 0;
-        u.raffles_won = u.raffles_won || 0;
-        u.raffles_points_won = u.raffles_points_won || 0;
-        u.gamble_played = u.gamble_played || 0;
-        u.gamble_won = u.gamble_won || 0;
-        u.gamble_lost = u.gamble_lost || 0;
-        u.gamble_points_won = u.gamble_points_won || 0;
-        u.gamble_points_lost = u.gamble_points_lost || 0;
-        u.bets_played = u.bets_played || 0;
-        u.bets_won = u.bets_won || 0;
-        u.bets_lost = u.bets_lost || 0;
-        u.bets_points_bet = u.bets_points_bet || 0;
-        u.bets_points_won = u.bets_points_won || 0;
-        u.bets_points_lost = u.bets_points_lost || 0;
-        u.chatwar_spent = u.chatwar_spent || 0;
-        u.chatwar_lost = u.chatwar_lost || 0;
+        // Ensure stats default to 0 and are integers
+        u.points = Math.floor(u.points || 0);
+        u.duels_played = Math.floor(u.duels_played || 0);
+        u.duels_won = Math.floor(u.duels_won || 0);
+        u.duels_lost = Math.floor(u.duels_lost || 0);
+        u.duels_points_won = Math.floor(u.duels_points_won || 0);
+        u.duels_points_lost = Math.floor(u.duels_points_lost || 0);
+        u.raffles_joined = Math.floor(u.raffles_joined || 0);
+        u.raffles_won = Math.floor(u.raffles_won || 0);
+        u.raffles_points_won = Math.floor(u.raffles_points_won || 0);
+        u.gamble_played = Math.floor(u.gamble_played || 0);
+        u.gamble_won = Math.floor(u.gamble_won || 0);
+        u.gamble_lost = Math.floor(u.gamble_lost || 0);
+        u.gamble_points_won = Math.floor(u.gamble_points_won || 0);
+        u.gamble_points_lost = Math.floor(u.gamble_points_lost || 0);
+        u.bets_played = Math.floor(u.bets_played || 0);
+        u.bets_won = Math.floor(u.bets_won || 0);
+        u.bets_lost = Math.floor(u.bets_lost || 0);
+        u.bets_points_bet = Math.floor(u.bets_points_bet || 0);
+        u.bets_points_won = Math.floor(u.bets_points_won || 0);
+        u.bets_points_lost = Math.floor(u.bets_points_lost || 0);
+        u.chatwar_spent = Math.floor(u.chatwar_spent || 0);
+        u.chatwar_lost = Math.floor(u.chatwar_lost || 0);
 
         return u;
       });
