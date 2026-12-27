@@ -1958,22 +1958,24 @@ async function start() {
     );
 
     // Tax Collector (only global effect, but applies to the collector's points)
-    // Avoid recursion if adding tax collector points, but since it's a global passive, we can just do:
-    const taxCollectors = await db.all(
-      'SELECT target_user, effect_value FROM active_effects WHERE effect_type = "tax_collector" AND target_user != ?',
-      [username],
-    );
-    for (const collector of taxCollectors) {
-      const taxAmount = Math.max(
-        1,
-        Math.round(finalAmount * collector.effect_value),
+    // Skip on gamble wins so players cannot pair lane tax + high-stakes !gamble to print points
+    if (actionType !== "gamble") {
+      const taxCollectors = await db.all(
+        'SELECT target_user, effect_value FROM active_effects WHERE effect_type = "tax_collector" AND target_user != ?',
+        [username],
       );
-      // Give tax directly to them without bonuses to prevent infinite loops
-      await db.run(
-        `INSERT INTO users (username, points) VALUES (?, ?)
-         ON CONFLICT(username) DO UPDATE SET points = points + excluded.points`,
-        [collector.target_user, taxAmount],
-      );
+      for (const collector of taxCollectors) {
+        const taxAmount = Math.max(
+          1,
+          Math.round(finalAmount * collector.effect_value),
+        );
+        // Give tax directly to them without bonuses to prevent infinite loops
+        await db.run(
+          `INSERT INTO users (username, points) VALUES (?, ?)
+           ON CONFLICT(username) DO UPDATE SET points = points + excluded.points`,
+          [collector.target_user, taxAmount],
+        );
+      }
     }
 
     return finalAmount;
@@ -5213,6 +5215,32 @@ async function start() {
 
         let isWin = Math.random() < 0.5;
 
+        // Check Midas Touch (gamble_multiplier) limit before consuming any buff
+        const multipliers = await getActiveEffects(
+          chatterName,
+          "gamble_multiplier",
+        );
+        if (multipliers.length > 0) {
+          let maxMultiplierLimit = 20000;
+          for (const config of Object.values(ITEMS_REGISTRY)) {
+            if (
+              config.effectType === "gamble_multiplier" &&
+              config.maxGambleLimit > 0
+            ) {
+              maxMultiplierLimit = config.maxGambleLimit;
+              break;
+            }
+          }
+          if (betAmount > maxMultiplierLimit) {
+            await sendWhisper(
+              chatterName,
+              `Your Midas Touch only boosts bets up to ${maxMultiplierLimit}! Try a lower amount. docRant`,
+              true,
+            );
+            return false;
+          }
+        }
+
         // Apply loaded dice
         const guaranteedWins = await getActiveEffects(
           chatterName,
@@ -5245,19 +5273,19 @@ async function start() {
           isWin = true;
         }
 
+        // Consume Midas Touch on the gamble regardless of win or loss
+        if (multipliers.length > 0) {
+          await db.run(
+            "UPDATE active_effects SET uses_left = uses_left - 1 WHERE id = ?",
+            [multipliers[0].id],
+          );
+        }
+
         if (isWin) {
           let winAmount = betAmount;
 
           // Apply Midas Touch multiplier
-          const multipliers = await getActiveEffects(
-            chatterName,
-            "gamble_multiplier",
-          );
           if (multipliers.length > 0) {
-            await db.run(
-              "UPDATE active_effects SET uses_left = uses_left - 1 WHERE id = ?",
-              [multipliers[0].id],
-            );
             winAmount = Math.floor(
               betAmount * (multipliers[0].effect_value - 1),
             );
