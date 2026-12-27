@@ -909,6 +909,11 @@
             <td style="padding: 15px 10px;">Download a backup copy of the current SQLite database.</td>
           </tr>
           <tr style="background: rgba(255,255,255,0.02);">
+            <td style="padding: 15px 10px; font-weight: bold;">Export Command Logs</td>
+            <td style="padding: 15px 10px;"><a href="/export-command-logs" target="_blank" class="route-link">Download Command Logs</a></td>
+            <td style="padding: 15px 10px;">Download a backup copy of the user command logs SQLite database.</td>
+          </tr>
+          <tr>
             <td style="padding: 15px 10px; font-weight: bold;">Export Playsounds</td>
             <td style="padding: 15px 10px;"><a id="selectedExportPlaysoundsLink" href="/export-playsounds" target="_blank" class="route-link">Download Playsounds</a></td>
             <td style="padding: 15px 10px;">Download a ZIP file containing all the uploaded audio files.</td>
@@ -1250,6 +1255,10 @@
     { key: 'reward_multiraffle_max', label: 'Reward: Random Multi-Raffle Max', type: 'number', def: 12, category: 'Rewards Config', tooltip: 'Maximum winners in a random multi-raffle trigged by subbing/resubbing/gifting subs' },
     { key: 'random_support_raffles_enabled', label: 'Automatic Support-Event Raffles', type: 'checkbox', def: true, category: 'Rewards Config', tooltip: 'Automatically start a random raffle after bits, subscriptions, resubscriptions, gift subs, or continuing a gifted subscription. Manual raffle commands are unaffected.' },
     { key: 'duel_tax', label: 'Duel Tax Rate (0 to 1)', type: 'text', def: 0.05, category: 'General Config', tooltip: 'Percentage of points taken from winning duels (e.g. 0.05 for 5%)' },
+    { key: 'whispers_enabled', label: 'Enable Whispers', type: 'checkbox', def: true, category: 'General Config', tooltip: 'When enabled, whisper commands send via Twitch Whispers (with chat fallback on error). When disabled, replies are sent directly in public chat instead.' },
+    { key: 'level_cap_base', label: 'Base Max Level Cap', type: 'number', def: 100, category: 'General Config', tooltip: 'Starting global max level before any milestones are unlocked.' },
+    { key: 'level_cap_step', label: 'Level Cap Increase per Milestone', type: 'number', def: 10, category: 'General Config', tooltip: 'How many levels the global cap increases each time the user milestone is reached.' },
+    { key: 'level_cap_max_users', label: 'Max Users Required per Milestone (0 = unlimited)', type: 'number', def: 16, category: 'General Config', tooltip: 'Users required at cap doubles each milestone (1, 2, 4, 8...) up to this maximum. Set to 0 for unlimited doubling.' },
     { key: 'mod_wide_cost', label: 'Modifier: Wide Cost', type: 'number', def: 0, category: 'Emote Modifiers Config', tooltip: 'Cost added when using the wide modifier for emotes' },
     { key: 'mod_cursed_cost', label: 'Modifier: Cursed Cost', type: 'number', def: 0, category: 'Emote Modifiers Config', tooltip: 'Cost added when using the cursed modifier for emotes' },
     { key: 'mod_flipx_cost', label: 'Modifier: FlipX Cost', type: 'number', def: 0, category: 'Emote Modifiers Config', tooltip: 'Cost added when using the flipx modifier for emotes' },

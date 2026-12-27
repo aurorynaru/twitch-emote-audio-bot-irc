@@ -316,6 +316,12 @@ export async function getUserCommandLogs(
   );
 }
 
+export async function checkpointCommandLogsDb() {
+  await flushCommandLogs();
+  const db = await initCommandLogsDb();
+  await db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+}
+
 export async function closeCommandLogsDb() {
   if (flushTimer) {
     clearInterval(flushTimer);

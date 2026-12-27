@@ -99,6 +99,9 @@ export function setupRoutes(app, {
   getSoundsDir,
   adjustRecentChannelUserPoints,
   getUserCommandLogs,
+  commandLogsDbPath,
+  checkpointCommandLogsDb,
+  getLevelCapStatus,
   thirdPartyEmotes,
   twitchEmoteUrls,
   channels = [],
@@ -1142,13 +1145,22 @@ export function setupRoutes(app, {
     });
   });
 
-  app.get('/api/economy-rates', (req, res) => {
+  app.get('/api/economy-rates', async (req, res) => {
+    let levelCap = null;
+    if (getLevelCapStatus) {
+      try {
+        levelCap = await getLevelCapStatus();
+      } catch (e) {
+        levelCap = null;
+      }
+    }
     res.json({
       level_base_cost: parseInt(globalConfig['level_base_cost'] || '200', 10),
       points_to_xp_rate: parseFloat(globalConfig['points_to_xp_rate'] || '1'),
       leg_bonus_rate: parseFloat(globalConfig['leg_bonus_rate'] || '0.01'),
       rare_bonus_rate: parseFloat(globalConfig['rare_bonus_rate'] || '0.05'),
-      lvl_bonus_rate: parseFloat(globalConfig['lvl_bonus_rate'] || '0.001')
+      lvl_bonus_rate: parseFloat(globalConfig['lvl_bonus_rate'] || '0.001'),
+      levelCap
     });
   });
 
@@ -1588,6 +1600,22 @@ export function setupRoutes(app, {
       res.download(dbPath, `database_backup_${resolveCurrentChannelId()}_${Date.now()}.sqlite`);
     } else {
       res.status(404).send('Database not found!');
+    }
+  });
+
+  app.get('/export-command-logs', adminAuth, async (req, res) => {
+    try {
+      const logsPath = commandLogsDbPath || path.join(__dirname, 'data', 'command_logs.sqlite');
+      if (checkpointCommandLogsDb) {
+        await checkpointCommandLogsDb();
+      }
+      if (fs.existsSync(logsPath)) {
+        res.download(logsPath, `command_logs_backup_${Date.now()}.sqlite`);
+      } else {
+        res.status(404).send('Command logs database not found!');
+      }
+    } catch (error) {
+      res.status(500).send(`Failed to export command logs: ${error.message}`);
     }
   });
 

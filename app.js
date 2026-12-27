@@ -31,12 +31,20 @@ import {
   clearEmotes,
 } from "./routes.js";
 import {
+  COMMAND_LOGS_DB_PATH,
   initCommandLogsDb,
   runWithCommandLogContext,
   captureCommandLogResponse,
   recordCommandLog,
   getUserCommandLogs,
+  checkpointCommandLogsDb,
 } from "./command-logs.js";
+import {
+  getCurrentLevelCap,
+  clampLevelUpSpend,
+  syncLevelCapMilestones,
+  clampAllUsersToLevelCap,
+} from "./level-cap.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1134,6 +1142,22 @@ async function initDb(runtime = getChannelRuntime()) {
 
     // Refresh items config after migration
     if (loadItemsConfig) await loadItemsConfig();
+
+    // Sync dynamic level cap milestones first (so existing >baseCap users unlock initial milestones),
+    // then hard-clamp anyone above the resulting cap down to the current ceiling.
+    const capSync = await syncLevelCapMilestones(
+      db,
+      runtime.config,
+      mainChannelRuntime.config,
+    );
+    const clamped = await clampAllUsersToLevelCap(
+      db,
+      runtime.config,
+      mainChannelRuntime.config,
+    );
+    console.log(
+      `* Level cap for ${runtime.login}: Lvl ${capSync.currentCap} (${capSync.usersAtCap}/${capSync.usersRequired} for Lvl ${capSync.nextCap})${clamped.clampedUsers > 0 ? ` — clamped ${clamped.clampedUsers} user(s) to cap` : ""}`,
+    );
   } catch (err) {
     console.error("Error cleaning up database / migrating:", err);
   }
@@ -1347,6 +1371,14 @@ setupRoutes(app, {
   getSoundsDir,
   adjustRecentChannelUserPoints,
   getUserCommandLogs,
+  commandLogsDbPath: COMMAND_LOGS_DB_PATH,
+  checkpointCommandLogsDb,
+  getLevelCapStatus: async () =>
+    await syncLevelCapMilestones(
+      db,
+      getChannelRuntime().config,
+      mainChannelRuntime.config,
+    ),
   thirdPartyEmotes,
   twitchEmoteUrls,
   channels: channelList.map(({ id, login, isMain }) => ({ id, login, isMain })),
@@ -1792,10 +1824,14 @@ async function start() {
     if (ignoreBoosts) {
       const finalAmount = amount;
       const xpAmount = Math.max(1, Math.floor(finalAmount / 10));
+      const currentCap = getCurrentLevelCap(getChannelRuntime().config);
+      const capXp = getXpForLvl(currentCap);
       await db.run(
-        `INSERT INTO users (username, points, xp) VALUES (?, ?, ?)
-         ON CONFLICT(username) DO UPDATE SET points = points + excluded.points, xp = xp + excluded.xp`,
-        [username, finalAmount, xpAmount],
+        `INSERT INTO users (username, points, xp) VALUES (?, ?, MIN(?, ?))
+         ON CONFLICT(username) DO UPDATE SET
+           points = points + excluded.points,
+           xp = CASE WHEN users.xp >= ? THEN users.xp ELSE MIN(?, users.xp + excluded.xp) END`,
+        [username, finalAmount, xpAmount, capXp, capXp, capXp],
       );
       return finalAmount;
     }
@@ -2041,6 +2077,16 @@ async function start() {
   }
 
   async function sendWhisper(username, messageText, autoFallback = true) {
+    const whispersEnabledRaw = globalConfig["whispers_enabled"];
+    const whispersEnabled =
+      whispersEnabledRaw === undefined ||
+      (String(whispersEnabledRaw).toLowerCase() !== "false" &&
+        String(whispersEnabledRaw) !== "0");
+    if (!whispersEnabled) {
+      await sendChatMessage(`@${username}, ${messageText}`);
+      return false;
+    }
+
     try {
       const targetUserId = await getUserIdByUsername(username);
       if (!targetUserId) {
@@ -2743,13 +2789,37 @@ async function start() {
         }
 
         const currentLvl = getLvl(user.xp);
+        const capStatus = await syncLevelCapMilestones(
+          db,
+          getChannelRuntime().config,
+          mainChannelRuntime.config,
+        );
+        const currentCap = capStatus.currentCap;
+        const capXp = getXpForLvl(currentCap);
         const nextLvlXp = getXpForLvl(currentLvl + 1);
         const xpNeeded = nextLvlXp - user.xp;
 
         if (args.length === 0) {
+          if (currentLvl >= currentCap) {
+            await sendWhisper(
+              chatterName,
+              `you are Level ${currentLvl} (current max cap: Level ${currentCap}). ${capStatus.usersAtCap}/${capStatus.usersRequired} users at Level ${currentCap}+ needed to unlock Level ${capStatus.nextCap}!`,
+              true,
+            );
+          } else {
+            await sendWhisper(
+              chatterName,
+              `you are Level ${currentLvl} (max cap: Level ${currentCap})! You need ${xpNeeded} more XP (points) for Level ${currentLvl + 1}.`,
+              true,
+            );
+          }
+          return false;
+        }
+
+        if (currentLvl >= currentCap) {
           await sendWhisper(
             chatterName,
-            `you are Level ${currentLvl}! You need ${xpNeeded} more XP (points) for Level ${currentLvl + 1}.`,
+            `you are already at Level ${currentLvl} (current max cap is Level ${currentCap})! ${capStatus.usersAtCap}/${capStatus.usersRequired} users at Level ${currentCap}+ needed to unlock Level ${capStatus.nextCap}.`,
             true,
           );
           return false;
@@ -2786,8 +2856,6 @@ async function start() {
           return false;
         }
 
-        let gainedXp = Math.floor(spendAmount * getPointsToXpRate());
-
         const xpBoosts = await getActiveEffects(
           chatterName,
           "personal_xp_boost",
@@ -2796,7 +2864,25 @@ async function start() {
         for (const b of xpBoosts) {
           xpMultiplier *= 1 + b.effect_value;
         }
-        gainedXp = Math.floor(gainedXp * xpMultiplier);
+
+        const clamped = clampLevelUpSpend({
+          currentXp: user.xp,
+          spendAmount,
+          pointsToXpRate: getPointsToXpRate(),
+          xpMultiplier,
+          capXp,
+        });
+        spendAmount = clamped.spendAmount;
+        const gainedXp = clamped.gainedXp;
+
+        if (spendAmount <= 0 || gainedXp <= 0) {
+          await sendWhisper(
+            chatterName,
+            `you are already at the current max level cap (Level ${currentCap})!`,
+            true,
+          );
+          return false;
+        }
 
         const newXp = user.xp + gainedXp;
         const newLvl = getLvl(newXp);
@@ -2807,10 +2893,28 @@ async function start() {
           [spendAmount, gainedXp, chatterName],
         );
 
+        let capIncreasedMsg = "";
+        let latestCapStatus = capStatus;
+        if (newLvl >= currentCap) {
+          latestCapStatus = await syncLevelCapMilestones(
+            db,
+            getChannelRuntime().config,
+            mainChannelRuntime.config,
+          );
+          if (latestCapStatus.advanced) {
+            await sendChatMessage(
+              `🎉 LEVEL CAP INCREASED! ${chatterName} reached Level ${latestCapStatus.previousCap}! Max level cap is now Level ${latestCapStatus.currentCap}! (${latestCapStatus.usersAtCap}/${latestCapStatus.usersRequired} users at Level ${latestCapStatus.currentCap}+ needed for Level ${latestCapStatus.nextCap})`,
+            );
+            capIncreasedMsg = ` The global level cap increased to Level ${latestCapStatus.currentCap}!`;
+          } else {
+            capIncreasedMsg = ` (${latestCapStatus.usersAtCap}/${latestCapStatus.usersRequired} users at Level ${latestCapStatus.currentCap}+ needed for Level ${latestCapStatus.nextCap})`;
+          }
+        }
+
         if (levelsGained > 0) {
           await sendWhisper(
             chatterName,
-            `spent ${spendAmount} points and gained ${levelsGained} level(s)! You are now Level ${newLvl}!`,
+            `spent ${spendAmount} points and gained ${levelsGained} level(s)! You are now Level ${newLvl}!${capIncreasedMsg}`,
             true,
           );
         } else {
