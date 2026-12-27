@@ -1143,6 +1143,16 @@ async function initDb(runtime = getChannelRuntime()) {
     // Refresh items config after migration
     if (loadItemsConfig) await loadItemsConfig();
 
+    // Remove orphaned duel_win_boost active effects (e.g. from deleted london passport)
+    const removedDuelBoosts = await db.run(
+      "DELETE FROM active_effects WHERE effect_type = 'duel_win_boost' AND NOT EXISTS (SELECT 1 FROM items WHERE effectType = 'duel_win_boost')",
+    );
+    if (removedDuelBoosts && removedDuelBoosts.changes > 0) {
+      console.log(
+        `* Removed ${removedDuelBoosts.changes} orphaned duel_win_boost active effect(s).`,
+      );
+    }
+
     // Sync dynamic level cap milestones first (so existing >baseCap users unlock initial milestones),
     // then hard-clamp anyone above the resulting cap down to the current ceiling.
     const capSync = await syncLevelCapMilestones(
@@ -4867,7 +4877,15 @@ async function start() {
             [mShield.id],
           );
 
-          const lossAmount = betAmount * mShield.effect_value;
+          const challengerRow = await db.get(
+            "SELECT points FROM users WHERE username = ?",
+            [chatterName],
+          );
+          const challengerPoints = challengerRow ? challengerRow.points : 0;
+          const lossAmount = Math.min(
+            challengerPoints,
+            Math.floor(betAmount * mShield.effect_value),
+          );
           await db.run(
             "UPDATE users SET points = MAX(0, points - ?) WHERE username = ?",
             [lossAmount, chatterName],
@@ -4988,6 +5006,7 @@ async function start() {
             [refund, loser],
           );
           loserPenalty -= refund;
+          profit = Math.max(0, profit - refund);
         }
 
         let taxAmount = Math.floor(profit * getDuelTax());
