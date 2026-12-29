@@ -2241,7 +2241,9 @@ async function start() {
       (String(whispersEnabledRaw).toLowerCase() !== "false" &&
         String(whispersEnabledRaw) !== "0");
     if (!whispersEnabled) {
-      await sendChatMessage(`@${username}, ${messageText}`);
+      if (autoFallback) {
+        await sendChatMessage(`@${username}, ${messageText}`);
+      }
       return false;
     }
 
