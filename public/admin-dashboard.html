@@ -699,6 +699,12 @@
       <button class="save-btn" style="background-color: #ff4a4a; width: 100%;" id="clearOverlayBtn">Instant Clear All</button>
     </div>
 
+    <div class="card" style="border-color: #ef4444; background: rgba(239, 68, 68, 0.06); margin-bottom: 20px;">
+      <h3 style="color: #ef4444; margin-bottom: 8px;">Reset Database (Points, Levels &amp; Items) <span class="tooltip-icon" data-tooltip="Resets all users' points to 0, XP/levels to Level 1, level cap back to base cap, and clears all user inventories and active item effects. Items, playsounds, trivia, and commands are preserved.">ⓘ</span></h3>
+      <p style="color: #adadb8; font-size: 0.9rem; margin-top: 0; margin-bottom: 12px;">Permanently wipes all users' points, levels (XP), inventories, and active item effects. Head Admin only.</p>
+      <button class="save-btn" style="background-color: #dc2626; width: 100%;" id="openResetDbModalBtn">Reset All User Points, Levels &amp; Items</button>
+    </div>
+
     <div class="card" style="margin-bottom: 20px;">
       <h3>Temporarily Disable Command <span class="tooltip-icon" data-tooltip="Prevent a specific command from being used for a set duration. Leave Duration empty to disable forever.">ⓘ</span></h3>
       <div style="display: flex; gap: 10px; align-items: flex-end; margin-bottom: 20px;">
@@ -1292,7 +1298,8 @@
     '!showemote_duration': 5000,
     '!showemote_size': 150,
     '!shoot_duration': 60000,
-    '!playsound_cost': 0, 
+    '!playsound_cost': 0,
+    '!playsound_max_combo': 5,
   };
 
   let configData = {};
@@ -1653,15 +1660,20 @@
         </div>
       `;
 
-      // Schema fields (cost, cooldown, duration, size)
+      // Schema fields (cost, cooldown, duration, size, max_limit)
       schema.forEach(field => {
         const configKey = `cmd_${cmdName}_${field}`;
         const def = commandDefaults[`${cmdName}_${field}`] !== undefined ? commandDefaults[`${cmdName}_${field}`] : '0';
         const val = configData.globalConfig[configKey] !== undefined && configData.globalConfig[configKey] !== '' ? configData.globalConfig[configKey] : def;
+        const fieldLabel = field === 'max_limit'
+          ? 'Max Limit (0 = unlimited) <span class="tooltip-icon" data-tooltip="Maximum points allowed per ' + cmdName + '. Set to 0 for no limit.">ⓘ</span>'
+          : field === 'max_combo'
+            ? 'Max Combo (0 = unlimited) <span class="tooltip-icon" data-tooltip="Maximum number of sounds allowed in a single ' + cmdName + ' combo. Set to 0 for no limit.">ⓘ</span>'
+            : `${field.charAt(0).toUpperCase() + field.slice(1)}${(field === 'duration' || field === 'cooldown') ? ' (ms)' : ''}`;
         html += `
           <div class="form-group">
-            <label>${field.charAt(0).toUpperCase() + field.slice(1)}${(field === 'duration' || field === 'cooldown') ? ' (ms)' : ''}</label>
-            <input type="number" data-key="${configKey}" value="${val}">
+            <label>${fieldLabel}</label>
+            <input type="number" min="0" data-key="${configKey}" value="${val}">
           </div>
         `;
 
@@ -3900,7 +3912,93 @@
       }
     }, 1000);
   }
+  const openResetDbModalBtn = document.getElementById('openResetDbModalBtn');
+  if (openResetDbModalBtn) {
+    openResetDbModalBtn.addEventListener('click', () => {
+      const modal = document.getElementById('resetDatabaseModal');
+      const input = document.getElementById('resetDbConfirmInput');
+      const confirmBtn = document.getElementById('confirmResetDbBtn');
+      const statusEl = document.getElementById('resetDbModalStatus');
+      input.value = '';
+      confirmBtn.disabled = true;
+      confirmBtn.style.opacity = '0.5';
+      confirmBtn.textContent = 'Confirm Reset';
+      statusEl.textContent = '';
+      modal.style.display = 'flex';
+      input.focus();
+    });
+  }
+
+  const resetDbConfirmInput = document.getElementById('resetDbConfirmInput');
+  if (resetDbConfirmInput) {
+    resetDbConfirmInput.addEventListener('input', () => {
+      const confirmBtn = document.getElementById('confirmResetDbBtn');
+      const ready = resetDbConfirmInput.value.trim() === 'RESET';
+      confirmBtn.disabled = !ready;
+      confirmBtn.style.opacity = ready ? '1' : '0.5';
+    });
+  }
+
+  const confirmResetDbBtn = document.getElementById('confirmResetDbBtn');
+  if (confirmResetDbBtn) {
+    confirmResetDbBtn.addEventListener('click', async () => {
+      const input = document.getElementById('resetDbConfirmInput');
+      const statusEl = document.getElementById('resetDbModalStatus');
+      if (input.value.trim() !== 'RESET') return;
+      confirmResetDbBtn.disabled = true;
+      confirmResetDbBtn.textContent = 'Resetting...';
+      statusEl.textContent = '';
+      try {
+        const res = await fetch('/api/admin/actions/reset-database', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ confirmation: 'RESET' }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          document.getElementById('resetDatabaseModal').style.display = 'none';
+          alert('Database reset complete! All user points, levels, and items have been cleared.');
+          loadConfig();
+        } else {
+          statusEl.textContent = 'Error: ' + (data.error || 'Reset failed');
+          confirmResetDbBtn.disabled = false;
+          confirmResetDbBtn.textContent = 'Confirm Reset';
+        }
+      } catch (e) {
+        statusEl.textContent = 'Error: ' + e.message;
+        confirmResetDbBtn.disabled = false;
+        confirmResetDbBtn.textContent = 'Confirm Reset';
+      }
+    });
+  }
 </script>
+
+<!-- Reset Database Confirmation Modal -->
+<div id="resetDatabaseModal" class="modal" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.82); z-index: 1000; align-items: center; justify-content: center;">
+  <div style="background: #18181b; padding: 24px; border-radius: 10px; max-width: 460px; width: 92%; border: 1px solid #ef4444; box-shadow: 0 10px 30px rgba(0,0,0,0.6);">
+    <h3 style="margin-top: 0; color: #ef4444;">⚠️ Confirm Database Reset</h3>
+    <p style="color: #e4e4e7; font-size: 0.92rem; line-height: 1.5; margin-bottom: 10px;">
+      This will <strong>permanently</strong> clear the following for <strong>every user</strong> in the selected channel:
+    </p>
+    <ul style="color: #adadb8; font-size: 0.88rem; margin: 0 0 14px 0; padding-left: 20px; line-height: 1.6;">
+      <li>All user <strong>points</strong> reset to <code>0</code></li>
+      <li>All user <strong>levels / XP</strong> reset to <code>Level 1</code> (and level cap reset to base)</li>
+      <li>All user <strong>inventories</strong>, active item effects, modifiers, and pending fish deleted</li>
+    </ul>
+    <p style="color: #a1a1aa; font-size: 0.84rem; margin-top: 0;">
+      Item definitions, playsounds, trivia, custom commands, and settings will <strong>not</strong> be deleted.
+    </p>
+    <div class="form-group" style="margin-top: 14px; margin-bottom: 10px;">
+      <label style="color: #fca5a5;">Type <strong>RESET</strong> to confirm:</label>
+      <input type="text" id="resetDbConfirmInput" placeholder="Type RESET" autocomplete="off" style="margin-top: 6px;">
+    </div>
+    <div id="resetDbModalStatus" style="color: #ef4444; font-size: 0.85rem; min-height: 18px;"></div>
+    <div style="display: flex; gap: 10px; justify-content: flex-end; margin-top: 14px;">
+      <button class="save-btn" style="background: #3f3f46; margin: 0;" onclick="document.getElementById('resetDatabaseModal').style.display='none';">Cancel</button>
+      <button class="save-btn" id="confirmResetDbBtn" style="background: #dc2626; margin: 0; opacity: 0.5;" disabled>Confirm Reset</button>
+    </div>
+  </div>
+</div>
 
 <!-- Banned Words Unhide Modal -->
 <div id="unhideBannedWordsModal" class="modal" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 1000; align-items: center; justify-content: center;">

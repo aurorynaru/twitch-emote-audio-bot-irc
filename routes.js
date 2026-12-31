@@ -90,6 +90,7 @@ export function setupRoutes(app, {
   FISHING_RARITIES,
   swapDatabase,
   clearOverlaySystem,
+  resetEconomyDatabase,
   loadItemsConfig,
   spamTimeouts,
   commandCooldowns,
@@ -857,6 +858,22 @@ export function setupRoutes(app, {
       res.json({ success: true });
     } else {
       res.status(500).json({ success: false, error: 'clearOverlaySystem not available' });
+    }
+  });
+
+  app.post('/api/admin/actions/reset-database', adminAuth, headAdminOnly, express.json(), async (req, res) => {
+    try {
+      if (!req.body || req.body.confirmation !== 'RESET') {
+        return res.status(400).json({ success: false, error: 'Confirmation required. Send { confirmation: "RESET" }.' });
+      }
+      if (!resetEconomyDatabase) {
+        return res.status(500).json({ success: false, error: 'resetEconomyDatabase not available' });
+      }
+      await resetEconomyDatabase();
+      await logAudit(req.adminUser ? req.adminUser.username : 'admin', 'reset_database', resolveCurrentChannelId(), '', 'points, xp, user_inventory, active_effects, user_modifiers, pending_fish, level_cap_milestones reset');
+      res.json({ success: true, message: 'All user points, levels, and items have been reset.' });
+    } catch (e) {
+      res.status(500).json({ success: false, error: e.message });
     }
   });
 

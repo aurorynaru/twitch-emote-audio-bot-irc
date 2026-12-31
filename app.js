@@ -451,7 +451,7 @@ const builtInAliases = {
 const commandConfigSchema = {
   "!triviastart": ["cost", "cooldown"],
   "!triviastop": ["cost", "cooldown"],
-  "!playsound": ["cost", "cooldown"],
+  "!playsound": ["cost", "cooldown", "max_combo"],
   "!showemote": ["cost", "duration", "size", "cooldown"],
   "!betstart": ["cost", "cooldown"],
   "!betstop": ["cost", "cooldown"],
@@ -462,7 +462,7 @@ const commandConfigSchema = {
   "!toppoints": ["cost", "cooldown"],
   "!editpoints": ["cooldown"],
   "!editcommand": ["cost", "cooldown"],
-  "!gamble": ["cost", "cooldown"],
+  "!gamble": ["cost", "cooldown", "max_limit"],
   "!refreshemotes": ["cost", "cooldown"],
   "!addcommand": ["cost", "cooldown"],
   "!removecommand": ["cost", "cooldown"],
@@ -472,7 +472,7 @@ const commandConfigSchema = {
   "!global": ["cooldown"],
   "!chatcooldown": ["cooldown"],
   "!clearoverlay": ["cooldown"],
-  "!duel": ["cooldown"],
+  "!duel": ["cooldown", "max_limit"],
   "!acceptduel": ["cooldown"],
   "!declineduel": ["cooldown"],
   "!dueltax": ["cooldown"],
@@ -507,7 +507,7 @@ const commandConfigSchema = {
   "!blacklisted": ["cooldown"],
   "!removepoints": ["cooldown"],
   "!betcancel": ["cooldown"],
-  "!bet": ["cooldown"],
+  "!bet": ["cooldown", "max_limit"],
   "!mybet": ["cooldown"],
   "!removebet": ["cooldown"],
 };
@@ -1394,6 +1394,47 @@ function clearOverlaySystem() {
   }
 }
 
+async function resetEconomyDatabase() {
+  for (const duel of activeDuels.values()) {
+    if (duel && duel.timeoutId) clearTimeout(duel.timeoutId);
+  }
+  activeDuels.clear();
+  if (activeBets.has("default")) {
+    const bet = activeBets.get("default");
+    if (bet && bet.timeoutId) clearTimeout(bet.timeoutId);
+    activeBets.delete("default");
+    clearBetState(null);
+  }
+  for (const record of pendingActivityUpdates.values()) {
+    if (record) {
+      record.pointsReward = 0;
+      record.awardedPoints = false;
+    }
+  }
+
+  await db.exec("BEGIN TRANSACTION");
+  try {
+    await db.run("UPDATE users SET points = 0, xp = 0");
+    await db.run("DELETE FROM user_inventory");
+    await db.run("DELETE FROM active_effects");
+    await db.run("DELETE FROM user_modifiers");
+    await db.run("DELETE FROM pending_fish");
+    await db.run(
+      "INSERT INTO app_config (key, value) VALUES ('level_cap_milestones', '0') ON CONFLICT(key) DO UPDATE SET value = '0'",
+    );
+    await db.exec("COMMIT");
+  } catch (err) {
+    await db.exec("ROLLBACK").catch(() => {});
+    throw err;
+  }
+
+  const runtime = getChannelRuntime();
+  if (runtime && runtime.config) {
+    runtime.config["level_cap_milestones"] = "0";
+  }
+  globalConfig["level_cap_milestones"] = "0";
+}
+
 setupRoutes(app, {
   getDb: () => db,
   globalConfig,
@@ -1403,6 +1444,7 @@ setupRoutes(app, {
   FISHING_RARITIES,
   swapDatabase,
   clearOverlaySystem,
+  resetEconomyDatabase,
   loadItemsConfig,
   spamTimeouts,
   commandCooldowns,
@@ -4111,6 +4153,20 @@ async function start() {
           return false;
         }
 
+        const maxComboRaw = globalConfig["cmd_!playsound_max_combo"];
+        const maxCombo =
+          maxComboRaw !== undefined && maxComboRaw !== ""
+            ? parseInt(maxComboRaw, 10)
+            : 5;
+        if (maxCombo > 0 && requested.length > maxCombo) {
+          await sendWhisper(
+            chatterName,
+            `Maximum playsound combo is ${maxCombo} ${maxCombo === 1 ? "sound" : "sounds"}!`,
+            true,
+          );
+          return false;
+        }
+
         // Validate every sound first; invalid ones are skipped, the rest of the combo still plays
         const validSounds = [];
         const acceptedThisMessage = new Set();
@@ -4979,6 +5035,18 @@ async function start() {
           return false;
         }
 
+        const maxDuelLimit = parseInt(
+          globalConfig["cmd_!duel_max_limit"] || "0",
+          10,
+        );
+        if (maxDuelLimit > 0 && betAmount > maxDuelLimit) {
+          await sendChatMessage(
+            `${chatterName} maximum duel limit is ${maxDuelLimit.toLocaleString("en-US")} points!`,
+            chatterName,
+          );
+          return false;
+        }
+
         const knifeMod = await db.get(
           "SELECT * FROM user_modifiers WHERE username = ? AND modifier = ?",
           [chatterName, "auto_duel"],
@@ -5443,6 +5511,19 @@ async function start() {
           await sendWhisper(
             chatterName,
             "You don't have enough points for that amount!",
+            true,
+          );
+          return false;
+        }
+
+        const maxGambleLimit = parseInt(
+          globalConfig["cmd_!gamble_max_limit"] || "0",
+          10,
+        );
+        if (maxGambleLimit > 0 && betAmount > maxGambleLimit) {
+          await sendWhisper(
+            chatterName,
+            `Maximum gamble limit is ${maxGambleLimit.toLocaleString("en-US")} points!`,
             true,
           );
           return false;
@@ -6649,6 +6730,18 @@ async function start() {
         if (betAmount > availablePoints) {
           await sendChatMessage(
             `${chatterName} you don't have enough points for that!`,
+            chatterName,
+          );
+          return false;
+        }
+
+        const maxBetLimit = parseInt(
+          globalConfig["cmd_!bet_max_limit"] || "0",
+          10,
+        );
+        if (maxBetLimit > 0 && betAmount > maxBetLimit) {
+          await sendChatMessage(
+            `${chatterName} maximum bet limit is ${maxBetLimit.toLocaleString("en-US")} points!`,
             chatterName,
           );
           return false;
