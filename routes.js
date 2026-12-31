@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
@@ -91,6 +92,7 @@ export function setupRoutes(app, {
   swapDatabase,
   clearOverlaySystem,
   resetEconomyDatabase,
+  scheduledResets,
   loadItemsConfig,
   spamTimeouts,
   commandCooldowns,
@@ -103,6 +105,9 @@ export function setupRoutes(app, {
   getTwitchUserAvatar,
   commandLogsDbPath,
   checkpointCommandLogsDb,
+  getRecapStatus,
+  exportRecapDb,
+  withoutRecapPoints = (_username, change) => change(),
   getLevelCapStatus,
   thirdPartyEmotes,
   twitchEmoteUrls,
@@ -1132,7 +1137,10 @@ export function setupRoutes(app, {
       const { username, points } = req.body;
       if (!username || points === undefined) return res.status(400).json({ success: false, error: 'Invalid input' });
       const db = getDb();
-      await db.run('UPDATE users SET points = ? WHERE username = ?', [parseInt(points, 10), username.toLowerCase()]);
+      const login = username.toLowerCase();
+      await withoutRecapPoints(login, () =>
+        db.run('UPDATE users SET points = ? WHERE username = ?', [parseInt(points, 10), login])
+      );
       res.json({ success: true });
     } catch (e) { res.status(500).json({ success: false, error: e.message }); }
   });
@@ -1210,7 +1218,7 @@ export function setupRoutes(app, {
       if (isNaN(parsedAmount) || parsedAmount <= 0) return res.status(400).json({ success: false, error: 'Invalid amount' });
       const durationMs = parseTime(timeStr || '5m');
       const threshold = Date.now() - durationMs;
-      await adjustRecentChannelUserPoints(parsedAmount, threshold);
+      await withoutRecapPoints('*', () => adjustRecentChannelUserPoints(parsedAmount, threshold));
       await logAudit(req.adminUser ? req.adminUser.username : 'admin', 'mass_points_add', `active_users_past_${timeStr}`, '', String(parsedAmount));
       res.json({ success: true });
     } catch (e) { res.status(500).json({ success: false, error: e.message }); }
@@ -1223,7 +1231,7 @@ export function setupRoutes(app, {
       if (isNaN(parsedAmount) || parsedAmount <= 0) return res.status(400).json({ success: false, error: 'Invalid amount' });
       const durationMs = parseTime(timeStr || '5m');
       const threshold = Date.now() - durationMs;
-      await adjustRecentChannelUserPoints(-parsedAmount, threshold);
+      await withoutRecapPoints('*', () => adjustRecentChannelUserPoints(-parsedAmount, threshold));
       await logAudit(req.adminUser ? req.adminUser.username : 'admin', 'mass_points_sub', `active_users_past_${timeStr}`, '', String(parsedAmount));
       res.json({ success: true });
     } catch (e) { res.status(500).json({ success: false, error: e.message }); }
@@ -1247,9 +1255,42 @@ export function setupRoutes(app, {
       if (!resetEconomyDatabase) {
         return res.status(500).json({ success: false, error: 'resetEconomyDatabase not available' });
       }
-      await resetEconomyDatabase();
-      await logAudit(req.adminUser ? req.adminUser.username : 'admin', 'reset_database', resolveCurrentChannelId(), '', 'points, xp, user_inventory, active_effects, user_modifiers, pending_fish, level_cap_milestones reset');
+      const includeRecap = req.body.includeRecap === true;
+      await resetEconomyDatabase({ includeRecap });
+      await logAudit(req.adminUser ? req.adminUser.username : 'admin', 'reset_database', resolveCurrentChannelId(), '', 'points, xp, user_inventory, active_effects, user_modifiers, pending_fish, level_cap_milestones' + (includeRecap ? ', recap data' : '') + ' reset');
       res.json({ success: true, message: 'All user points, levels, and items have been reset.' });
+    } catch (e) {
+      res.status(500).json({ success: false, error: e.message });
+    }
+  });
+
+  app.get('/api/admin/actions/scheduled-reset', adminAuth, (req, res) => {
+    if (!scheduledResets) return res.status(503).json({ success: false, error: 'Scheduled resets are not available' });
+    res.json({ success: true, ...scheduledResets.get(resolveCurrentChannelId()) });
+  });
+
+  app.post('/api/admin/actions/scheduled-reset', adminAuth, headAdminOnly, express.json(), async (req, res) => {
+    try {
+      const { confirmation, at, includeRecap } = req.body || {};
+      if (confirmation !== 'RESET') {
+        return res.status(400).json({ success: false, error: 'Confirmation required. Send { confirmation: "RESET" }.' });
+      }
+      const channelId = resolveCurrentChannelId();
+      scheduledResets.set(channelId, { at, includeRecap: includeRecap === true, createdBy: req.adminUser.username });
+      await logAudit(req.adminUser.username, 'schedule_reset', channelId, '', new Date(at).toISOString() + (includeRecap === true ? ' (with recap data)' : ''));
+      res.json({ success: true, ...scheduledResets.get(channelId) });
+    } catch (e) {
+      res.status(e instanceof RangeError ? 400 : 500).json({ success: false, error: e.message });
+    }
+  });
+
+  app.delete('/api/admin/actions/scheduled-reset', adminAuth, headAdminOnly, async (req, res) => {
+    try {
+      const channelId = resolveCurrentChannelId();
+      const { next } = scheduledResets.get(channelId);
+      scheduledResets.cancel(channelId);
+      await logAudit(req.adminUser.username, 'cancel_scheduled_reset', channelId, next ? new Date(next.at).toISOString() : '', '');
+      res.json({ success: true, ...scheduledResets.get(channelId) });
     } catch (e) {
       res.status(500).json({ success: false, error: e.message });
     }
@@ -2017,6 +2058,16 @@ export function setupRoutes(app, {
     }
   });
 
+  // Totals only: shows whether yearly recap tracking is running
+  app.get('/api/admin/recap/status', adminAuth, async (req, res) => {
+    try {
+      if (!getRecapStatus) return res.status(503).json({ success: false, error: 'Recap tracking is not available' });
+      res.json({ success: true, ...(await getRecapStatus()) });
+    } catch (e) {
+      res.status(500).json({ success: false, error: e.message });
+    }
+  });
+
   app.get('/export-command-logs', adminAuth, async (req, res) => {
     try {
       const logsPath = commandLogsDbPath || path.join(__dirname, 'data', 'command_logs.sqlite');
@@ -2030,6 +2081,26 @@ export function setupRoutes(app, {
       }
     } catch (error) {
       res.status(500).send(`Failed to export command logs: ${error.message}`);
+    }
+  });
+
+  app.get('/export-recap', adminAuth, async (req, res) => {
+    let tempDir;
+    const cleanUp = () => {
+      if (tempDir) fs.rm(tempDir, { recursive: true, force: true }, () => {});
+    };
+    try {
+      if (!exportRecapDb) return res.status(503).send('Recap tracking is not available');
+      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recap-export-'));
+      const copyPath = path.join(tempDir, 'recap.sqlite');
+      await exportRecapDb(copyPath);
+      res.download(copyPath, `recap_backup_${Date.now()}.sqlite`, (error) => {
+        cleanUp();
+        if (error && !res.headersSent) res.status(500).send('Failed to export recap database');
+      });
+    } catch (error) {
+      cleanUp();
+      res.status(500).send(`Failed to export recap database: ${error.message}`);
     }
   });
 

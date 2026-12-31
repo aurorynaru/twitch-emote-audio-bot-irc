@@ -243,38 +243,38 @@
       font-size: 16px;
       font-family: sans-serif;
     }
-    .tooltip-icon:hover::after {
-      content: attr(data-tooltip);
-      position: absolute;
-      bottom: 130%;
-      left: 50%;
-      transform: translateX(-50%);
+    /* Placed on the page itself, so scrolling cards cannot cut it off */
+    #tooltip {
+      position: fixed;
+      display: none;
       background-color: #18181b;
       color: #efeff1;
       padding: 10px 14px;
       border-radius: 6px;
       border: 1px solid #3f3f46;
       width: max-content;
-      max-width: 250px;
-      white-space: normal;
+      max-width: min(250px, calc(100vw - 16px));
+      box-sizing: border-box;
+      font-family: sans-serif;
       font-size: 13px;
-      font-weight: normal;
       line-height: 1.4;
       box-shadow: 0 4px 15px rgba(0,0,0,0.5);
-      z-index: 1000;
+      z-index: 2000;
       pointer-events: none;
     }
-    .tooltip-icon:hover::before {
+    #tooltip::after {
       content: '';
       position: absolute;
-      bottom: 100%;
-      left: 50%;
+      top: 100%;
+      left: var(--arrow-left);
       transform: translateX(-50%);
-      border-width: 6px;
-      border-style: solid;
-      border-color: #18181b transparent transparent transparent;
-      z-index: 1001;
-      pointer-events: none;
+      border: 6px solid transparent;
+      border-top-color: #18181b;
+    }
+    #tooltip.below::after {
+      top: auto;
+      bottom: 100%;
+      border-color: transparent transparent #18181b;
     }
 
     /* Data Table CSS */
@@ -1205,9 +1205,21 @@
     </div>
 
     <div class="card" style="border-color: #ef4444; background: rgba(239, 68, 68, 0.06); margin-bottom: 20px;">
-      <h3 style="color: #ef4444; margin-bottom: 8px;">Reset Database (Points, Levels &amp; Items) <span class="tooltip-icon" data-tooltip="Resets all users' points to 0, XP/levels to Level 1, level cap back to base cap, and clears all user inventories and active item effects. Items, playsounds, trivia, and commands are preserved.">ⓘ</span></h3>
+      <h3 style="color: #ef4444; margin-bottom: 8px;">Reset Database (Points, Levels &amp; Items) <span class="tooltip-icon" data-tooltip="Resets all users' points to 0, XP/levels to Level 1, level cap back to base cap, and clears all user inventories and active item effects. You can also delete this channel's recap data. Items, playsounds, trivia, and commands are preserved.">ⓘ</span></h3>
       <p style="color: #adadb8; font-size: 0.9rem; margin-top: 0; margin-bottom: 12px;">Permanently wipes all users' points, levels (XP), inventories, and active item effects. Head Admin only.</p>
       <button class="save-btn" style="background-color: #dc2626; width: 100%;" id="openResetDbModalBtn">Reset All User Points, Levels &amp; Items</button>
+
+      <h4 style="margin: 20px 0 6px;">Automatic Reset</h4>
+      <p style="color: #adadb8; font-size: 0.9rem; margin: 0 0 12px;">Runs the same reset once, at the date and time you pick.</p>
+      <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end;">
+        <div class="form-group" style="flex: 1; min-width: 220px; margin: 0;">
+          <label for="scheduledResetAt">Date and time (your computer's time)</label>
+          <input type="datetime-local" id="scheduledResetAt" style="color-scheme: dark;">
+        </div>
+        <button class="save-btn" style="background-color: #dc2626; margin: 0;" id="scheduleResetBtn">Schedule Reset</button>
+        <button class="save-btn" style="background-color: #3f3f46; margin: 0; display: none;" id="cancelScheduledResetBtn">Cancel Scheduled Reset</button>
+      </div>
+      <div id="scheduledResetStatus" role="status" style="font-size: 0.9rem; margin-top: 10px; min-height: 18px; line-height: 1.5;"></div>
     </div>
 
     <div class="card" style="margin-bottom: 20px;">
@@ -1425,6 +1437,11 @@
             <td style="padding: 15px 10px;">Download a backup copy of the user command logs SQLite database.</td>
           </tr>
           <tr>
+            <td style="padding: 15px 10px; font-weight: bold;">Export Recap Database</td>
+            <td style="padding: 15px 10px;"><a href="/export-recap" target="_blank" class="route-link">Download Recap Database</a></td>
+            <td style="padding: 15px 10px;">Download a backup copy of the yearly recap data for all channels.</td>
+          </tr>
+          <tr style="background: rgba(255,255,255,0.02);">
             <td style="padding: 15px 10px; font-weight: bold;">Export Playsounds</td>
             <td style="padding: 15px 10px;"><a id="selectedExportPlaysoundsLink" href="/export-playsounds" target="_blank" class="route-link">Download Playsounds</a></td>
             <td style="padding: 15px 10px;">Download a ZIP file containing all the uploaded audio files.</td>
@@ -1616,6 +1633,37 @@
 
 </div>
   </main>
+</div>
+
+<!-- Reset Database Confirmation Modal -->
+<div id="resetDatabaseModal" class="modal" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.82); z-index: 1000; align-items: center; justify-content: center;">
+  <div style="background: #18181b; padding: 24px; border-radius: 10px; max-width: 460px; width: 92%; border: 1px solid #ef4444; box-shadow: 0 10px 30px rgba(0,0,0,0.6);">
+    <h3 style="margin-top: 0; color: #ef4444;">⚠️ Confirm Database Reset</h3>
+    <p style="color: #e4e4e7; font-size: 0.92rem; line-height: 1.5; margin-bottom: 10px;">
+      <span id="resetDbModalWhen">This</span> will <strong>permanently</strong> clear the following for <strong>every user</strong>. Points, levels and items are shared, so <strong>all your channels</strong> are affected:
+    </p>
+    <ul style="color: #adadb8; font-size: 0.88rem; margin: 0 0 14px 0; padding-left: 20px; line-height: 1.6;">
+      <li>All user <strong>points</strong> reset to <code>0</code></li>
+      <li>All user <strong>levels / XP</strong> reset to <code>Level 1</code> (and level cap reset to base)</li>
+      <li>All user <strong>inventories</strong>, active item effects, modifiers, and pending fish deleted</li>
+    </ul>
+    <p style="color: #a1a1aa; font-size: 0.84rem; margin-top: 0;">
+      Item definitions, playsounds, trivia, custom commands, and settings will <strong>not</strong> be deleted.
+    </p>
+    <label for="resetDbIncludeRecap" style="display: flex; gap: 8px; align-items: flex-start; color: #e4e4e7; font-size: 0.9rem; font-weight: normal; line-height: 1.5; cursor: pointer;">
+      <input type="checkbox" id="resetDbIncludeRecap" style="width: auto; margin: 4px 0 0;">
+      <span>Also delete <strong>this channel's recap data</strong>: commands, messages, points and days counted so far. <a href="/export-recap" target="_blank" class="route-link">Download a copy first</a></span>
+    </label>
+    <div class="form-group" style="margin-top: 14px; margin-bottom: 10px;">
+      <label style="color: #fca5a5;">Type <strong>RESET</strong> to confirm:</label>
+      <input type="text" id="resetDbConfirmInput" placeholder="Type RESET" autocomplete="off" style="margin-top: 6px;">
+    </div>
+    <div id="resetDbModalStatus" style="color: #ef4444; font-size: 0.85rem; min-height: 18px;"></div>
+    <div style="display: flex; gap: 10px; justify-content: flex-end; margin-top: 14px;">
+      <button class="save-btn" style="background: #3f3f46; margin: 0;" onclick="document.getElementById('resetDatabaseModal').style.display='none';">Cancel</button>
+      <button class="save-btn" id="confirmResetDbBtn" style="background: #dc2626; margin: 0; opacity: 0.5;" disabled>Confirm Reset</button>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -4662,7 +4710,13 @@
   }
   const openResetDbModalBtn = document.getElementById('openResetDbModalBtn');
   if (openResetDbModalBtn) {
-    openResetDbModalBtn.addEventListener('click', () => {
+    openResetDbModalBtn.addEventListener('click', () => openResetDbModal(null));
+  }
+
+  // scheduledAt: when the reset should run, or null to reset right away
+  let resetDbScheduledAt = null;
+  function openResetDbModal(scheduledAt) {
+      resetDbScheduledAt = scheduledAt;
       const modal = document.getElementById('resetDatabaseModal');
       const input = document.getElementById('resetDbConfirmInput');
       const confirmBtn = document.getElementById('confirmResetDbBtn');
@@ -4670,12 +4724,102 @@
       input.value = '';
       confirmBtn.disabled = true;
       confirmBtn.style.opacity = '0.5';
-      confirmBtn.textContent = 'Confirm Reset';
+      confirmBtn.textContent = resetDbConfirmLabel();
       statusEl.textContent = '';
+      document.getElementById('resetDbIncludeRecap').checked = false;
+      document.getElementById('resetDbModalWhen').textContent = scheduledAt
+        ? `On ${formatResetTime(scheduledAt)}, this`
+        : 'This';
       modal.style.display = 'flex';
       input.focus();
-    });
   }
+
+  function resetDbConfirmLabel() {
+    return resetDbScheduledAt ? 'Schedule Reset' : 'Confirm Reset';
+  }
+
+  function formatResetTime(timestamp) {
+    const options = { dateStyle: 'medium', timeStyle: 'short' };
+    const local = new Date(timestamp).toLocaleString(undefined, options);
+    const stockholm = new Date(timestamp).toLocaleString(undefined, { ...options, timeZone: 'Europe/Stockholm' });
+    return local === stockholm ? local : `${local} (${stockholm} in Stockholm)`;
+  }
+
+  function showScheduledReset({ next, last }) {
+    const status = document.getElementById('scheduledResetStatus');
+    const what = (reset) => reset.includeRecap ? 'points, levels, items and recap data' : 'points, levels and items';
+    document.getElementById('cancelScheduledResetBtn').style.display = next ? '' : 'none';
+    document.getElementById('scheduleResetBtn').textContent = next ? 'Change Scheduled Reset' : 'Schedule Reset';
+    status.style.color = next || last?.status === 'missed' ? '#ffaa00' : '#adadb8';
+    if (next) {
+      status.textContent = `Scheduled for ${formatResetTime(next.at)}: ${what(next)}.`
+        + (next.error ? ` The last try failed (${next.error}). Trying again every minute.` : '');
+    } else if (last?.status === 'missed') {
+      status.textContent = `The reset set for ${formatResetTime(last.at)} did not run, because the bot was offline or it kept failing. Schedule it again if you still want it.`;
+    } else if (last) {
+      status.textContent = `Last automatic reset: ${formatResetTime(last.finishedAt)}, ${what(last)}.`;
+    } else {
+      status.textContent = 'No automatic reset is scheduled.';
+    }
+  }
+
+  async function sendScheduledReset(options) {
+    const res = await fetch('/api/admin/actions/scheduled-reset', options);
+    const data = await res.json();
+    if (!data.success) throw new Error(data.error || 'Request failed');
+    showScheduledReset(data);
+  }
+
+  function showScheduledResetError(error) {
+    const status = document.getElementById('scheduledResetStatus');
+    status.style.color = '#ff4a4a';
+    status.textContent = `Error: ${error.message}`;
+  }
+
+  document.getElementById('scheduleResetBtn').addEventListener('click', () => {
+    const at = new Date(document.getElementById('scheduledResetAt').value).getTime();
+    if (!(at > Date.now())) {
+      showScheduledResetError(new Error('Pick a date and time in the future.'));
+      return;
+    }
+    openResetDbModal(at);
+  });
+
+  document.getElementById('cancelScheduledResetBtn').addEventListener('click', () => {
+    if (!confirm('Cancel the scheduled reset?')) return;
+    sendScheduledReset({ method: 'DELETE' }).catch(showScheduledResetError);
+  });
+
+  document.querySelector('[data-target="tab-system"]').addEventListener('click', () => {
+    sendScheduledReset().catch(showScheduledResetError);
+  });
+
+  // Tooltips
+  const tooltip = document.createElement('div');
+  tooltip.id = 'tooltip';
+  tooltip.setAttribute('role', 'tooltip');
+  document.body.appendChild(tooltip);
+  const hideTooltip = () => { tooltip.style.display = 'none'; };
+
+  document.addEventListener('mouseover', (event) => {
+    const icon = event.target.closest?.('.tooltip-icon');
+    if (!icon?.dataset.tooltip) return hideTooltip();
+    tooltip.textContent = icon.dataset.tooltip;
+    tooltip.style.left = '0px';
+    tooltip.style.display = 'block';
+    const gap = 8;
+    const target = icon.getBoundingClientRect();
+    const { width, height } = tooltip.getBoundingClientRect();
+    const center = target.left + target.width / 2;
+    const maxLeft = document.documentElement.clientWidth - width - gap;
+    const left = Math.max(gap, Math.min(center - width / 2, maxLeft));
+    const below = target.top - height - gap < 0;
+    tooltip.classList.toggle('below', below);
+    tooltip.style.left = `${left}px`;
+    tooltip.style.top = `${below ? target.bottom + gap : target.top - height - gap}px`;
+    tooltip.style.setProperty('--arrow-left', `${center - left}px`);
+  });
+  document.addEventListener('scroll', hideTooltip, true);
 
   const resetDbConfirmInput = document.getElementById('resetDbConfirmInput');
   if (resetDbConfirmInput) {
@@ -4694,59 +4838,42 @@
       const statusEl = document.getElementById('resetDbModalStatus');
       if (input.value.trim() !== 'RESET') return;
       confirmResetDbBtn.disabled = true;
-      confirmResetDbBtn.textContent = 'Resetting...';
+      confirmResetDbBtn.textContent = resetDbScheduledAt ? 'Scheduling...' : 'Resetting...';
       statusEl.textContent = '';
+      const includeRecap = document.getElementById('resetDbIncludeRecap').checked;
       try {
+        if (resetDbScheduledAt) {
+          await sendScheduledReset({
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ confirmation: 'RESET', at: resetDbScheduledAt, includeRecap }),
+          });
+          document.getElementById('resetDatabaseModal').style.display = 'none';
+          return;
+        }
         const res = await fetch('/api/admin/actions/reset-database', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ confirmation: 'RESET' }),
+          body: JSON.stringify({ confirmation: 'RESET', includeRecap }),
         });
         const data = await res.json();
         if (data.success) {
           document.getElementById('resetDatabaseModal').style.display = 'none';
-          alert('Database reset complete! All user points, levels, and items have been cleared.');
+          alert(`Database reset complete! All user points, levels, ${includeRecap ? 'items, and this channel\'s recap data' : 'and items'} have been cleared.`);
           loadConfig();
         } else {
           statusEl.textContent = 'Error: ' + (data.error || 'Reset failed');
           confirmResetDbBtn.disabled = false;
-          confirmResetDbBtn.textContent = 'Confirm Reset';
+          confirmResetDbBtn.textContent = resetDbConfirmLabel();
         }
       } catch (e) {
         statusEl.textContent = 'Error: ' + e.message;
         confirmResetDbBtn.disabled = false;
-        confirmResetDbBtn.textContent = 'Confirm Reset';
+        confirmResetDbBtn.textContent = resetDbConfirmLabel();
       }
     });
   }
 </script>
-
-<!-- Reset Database Confirmation Modal -->
-<div id="resetDatabaseModal" class="modal" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.82); z-index: 1000; align-items: center; justify-content: center;">
-  <div style="background: #18181b; padding: 24px; border-radius: 10px; max-width: 460px; width: 92%; border: 1px solid #ef4444; box-shadow: 0 10px 30px rgba(0,0,0,0.6);">
-    <h3 style="margin-top: 0; color: #ef4444;">⚠️ Confirm Database Reset</h3>
-    <p style="color: #e4e4e7; font-size: 0.92rem; line-height: 1.5; margin-bottom: 10px;">
-      This will <strong>permanently</strong> clear the following for <strong>every user</strong> in the selected channel:
-    </p>
-    <ul style="color: #adadb8; font-size: 0.88rem; margin: 0 0 14px 0; padding-left: 20px; line-height: 1.6;">
-      <li>All user <strong>points</strong> reset to <code>0</code></li>
-      <li>All user <strong>levels / XP</strong> reset to <code>Level 1</code> (and level cap reset to base)</li>
-      <li>All user <strong>inventories</strong>, active item effects, modifiers, and pending fish deleted</li>
-    </ul>
-    <p style="color: #a1a1aa; font-size: 0.84rem; margin-top: 0;">
-      Item definitions, playsounds, trivia, custom commands, and settings will <strong>not</strong> be deleted.
-    </p>
-    <div class="form-group" style="margin-top: 14px; margin-bottom: 10px;">
-      <label style="color: #fca5a5;">Type <strong>RESET</strong> to confirm:</label>
-      <input type="text" id="resetDbConfirmInput" placeholder="Type RESET" autocomplete="off" style="margin-top: 6px;">
-    </div>
-    <div id="resetDbModalStatus" style="color: #ef4444; font-size: 0.85rem; min-height: 18px;"></div>
-    <div style="display: flex; gap: 10px; justify-content: flex-end; margin-top: 14px;">
-      <button class="save-btn" style="background: #3f3f46; margin: 0;" onclick="document.getElementById('resetDatabaseModal').style.display='none';">Cancel</button>
-      <button class="save-btn" id="confirmResetDbBtn" style="background: #dc2626; margin: 0; opacity: 0.5;" disabled>Confirm Reset</button>
-    </div>
-  </div>
-</div>
 
 <!-- Banned Words Unhide Modal -->
 <div id="unhideBannedWordsModal" class="modal" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 1000; align-items: center; justify-content: center;">

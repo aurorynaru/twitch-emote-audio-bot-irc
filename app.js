@@ -35,10 +35,26 @@ import {
   initCommandLogsDb,
   runWithCommandLogContext,
   captureCommandLogResponse,
-  recordCommandLog,
+  recordCommandLog as saveCommandLog,
   getUserCommandLogs,
   checkpointCommandLogsDb,
 } from "./command-logs.js";
+import {
+  closeRecapDb,
+  exportRecapDb,
+  getRecapStatus,
+  ignorePointChanges,
+  initRecapDb,
+  recordCommandUse,
+  recordCount,
+  recordDuel,
+  recordMessage,
+  recordReturnedStake,
+  recordStreamDay,
+  resetRecap,
+  stopTrackingPointChanges,
+  trackPointChanges,
+} from "./recap.js";
 import {
   getCurrentLevelCap,
   clampLevelUpSpend,
@@ -46,6 +62,7 @@ import {
   clampAllUsersToLevelCap,
 } from "./level-cap.js";
 import { evaluateRaffleEligibility } from "./raffle-guard.js";
+import { createScheduledResets } from "./scheduled-reset.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -144,6 +161,8 @@ function createChannelRuntime(login, index) {
       passiveRewardLastRun: null,
       passiveRewardRunning: false,
       passiveRewardLastError: null,
+      recapPresenceLastRun: null,
+      recapPresenceLastError: null,
     },
   };
 }
@@ -1243,9 +1262,76 @@ async function initDb(runtime = getChannelRuntime()) {
   }
 }
 
+// --- Yearly recap tracking ---
+
+const RECAP_PRESENCE_MINUTES = 10;
+const RECAP_LIVE_STATUS_MAX_AGE_MS = 5 * 60 * 1000;
+
+async function startRecapPointTracking() {
+  for (const runtime of channelList) {
+    try {
+      await trackPointChanges({
+        channel: runtime.login,
+        db: runtime.db,
+        isMain: runtime.isMain,
+      });
+    } catch (error) {
+      console.error(
+        `! [RECAP] Points are not being tracked for ${runtime.login}:`,
+        error.message,
+      );
+    }
+  }
+}
+
+// When the current stream started, or null unless Twitch recently confirmed it is live.
+function getConfirmedStreamStart() {
+  const { isStreamLiveCached, lastStreamCheckTime, streamStartTime } =
+    getChannelRuntime().state;
+  const isFresh =
+    Date.now() - lastStreamCheckTime < RECAP_LIVE_STATUS_MAX_AGE_MS;
+  return isStreamLiveCached && isFresh ? streamStartTime : null;
+}
+
+function recordCommandLog(entry) {
+  saveCommandLog(entry);
+  recordCommandUse(entry);
+}
+
+function countForRecap(username, kind, name, amount = 1) {
+  recordCount({
+    channel: getCurrentChannelLogin(),
+    username,
+    kind,
+    name,
+    amount,
+  });
+}
+
+function countDuelForRecap(winner, loser) {
+  recordDuel({ channel: getCurrentChannelLogin(), winner, loser });
+}
+
+// Call whenever a user gets back points they had put up themselves.
+function returnStakeForRecap(username, amount) {
+  recordReturnedStake({
+    channel: getCurrentChannelLogin(),
+    username,
+    amount,
+  });
+}
+
+// Wrap balance corrections so the recap does not count them as won or lost.
+function withoutRecapPoints(username, change) {
+  return ignorePointChanges(getChannelRuntime().db, username, change);
+}
+
 async function swapDatabase() {
   for (const runtime of channelList) {
     if (runtime.db) {
+      await stopTrackingPointChanges(runtime.login).catch((error) =>
+        console.error("! [RECAP] Could not save point changes:", error.message),
+      );
       await runtime.db.close();
       runtime.db = null;
     }
@@ -1260,6 +1346,7 @@ async function swapDatabase() {
     await runInChannel(runtime, () => initDb(runtime));
   }
   await runInChannel(mainChannelRuntime, loadItemsConfig);
+  await startRecapPointTracking();
   // Run identity refresh in the background so Twitch IRC startup is never blocked
   refreshIdentityMappings();
 }
@@ -1272,6 +1359,7 @@ async function updateUserStat(username, field, amount) {
       `INSERT INTO user_stats (username, ${field}) VALUES (?, ?) ON CONFLICT(username) DO UPDATE SET ${field} = ${field} + ?`,
       [username, intAmount, intAmount],
     );
+    countForRecap(username, "game", field, intAmount);
   } catch (err) {
     console.error(
       `Error updating user_stats for ${username} on field ${field}:`,
@@ -1434,7 +1522,10 @@ function clearOverlaySystem() {
   }
 }
 
-async function resetEconomyDatabase() {
+async function resetEconomyDatabase({ includeRecap = false } = {}) {
+  // First, so that a failure here leaves points, levels and items untouched
+  if (includeRecap) await resetRecap(getCurrentChannelLogin());
+
   for (const duel of activeDuels.values()) {
     if (duel && duel.timeoutId) clearTimeout(duel.timeoutId);
   }
@@ -1454,7 +1545,9 @@ async function resetEconomyDatabase() {
 
   await db.exec("BEGIN TRANSACTION");
   try {
-    await db.run("UPDATE users SET points = 0, xp = 0");
+    await withoutRecapPoints("*", () =>
+      db.run("UPDATE users SET points = 0, xp = 0"),
+    );
     await db.run("DELETE FROM user_inventory");
     await db.run("DELETE FROM active_effects");
     await db.run("DELETE FROM user_modifiers");
@@ -1474,6 +1567,29 @@ async function resetEconomyDatabase() {
   }
   globalConfig["level_cap_milestones"] = "0";
 }
+
+const scheduledResets = createScheduledResets({
+  filePath: path.join(__dirname, "data", "scheduled_resets.json"),
+  runReset: async ({ includeRecap, createdBy }) => {
+    await resetEconomyDatabase({ includeRecap });
+    const { id, login } = getChannelRuntime();
+    console.log(`* [RESET] Scheduled reset finished for ${login}.`);
+    await db
+      .run(
+        "INSERT INTO audit_logs (admin_username, action_type, target_entity, old_value, new_value) VALUES (?, ?, ?, ?, ?)",
+        [
+          createdBy || "admin",
+          "scheduled_reset_done",
+          `[${id}] ${id}`,
+          "",
+          `points, levels and items${includeRecap ? ", recap data" : ""} reset`,
+        ],
+      )
+      .catch((error) =>
+        console.error("Failed to write audit log:", error.message),
+      );
+  },
+});
 
 const twitchAvatarCache = new Map();
 const TWITCH_AVATAR_HIT_TTL_MS = 6 * 60 * 60 * 1000;
@@ -1544,6 +1660,7 @@ setupRoutes(app, {
   swapDatabase,
   clearOverlaySystem,
   resetEconomyDatabase,
+  scheduledResets,
   loadItemsConfig,
   spamTimeouts,
   commandCooldowns,
@@ -1556,6 +1673,9 @@ setupRoutes(app, {
   getTwitchUserAvatar,
   commandLogsDbPath: COMMAND_LOGS_DB_PATH,
   checkpointCommandLogsDb,
+  getRecapStatus,
+  exportRecapDb,
+  withoutRecapPoints,
   getLevelCapStatus: async () =>
     await syncLevelCapMilestones(
       db,
@@ -1730,6 +1850,16 @@ async function start() {
   }
   await runInChannel(mainChannelRuntime, loadItemsConfig);
   await initCommandLogsDb();
+  await initRecapDb().catch((error) =>
+    console.error("! [RECAP] Could not open the recap database:", error.message),
+  );
+  await startRecapPointTracking();
+  for (const signal of ["SIGTERM", "SIGINT"]) {
+    process.once(signal, async () => {
+      await Promise.race([closeRecapDb().catch(() => {}), sleep(4000)]);
+      process.exit(0);
+    });
+  }
   console.log(
     `* SQLite databases initialized for ${channelList.length} channel(s)!`,
   );
@@ -2460,6 +2590,58 @@ async function start() {
     });
   }
 
+  setChannelInterval(async () => {
+    const { id, login } = getChannelRuntime();
+    try {
+      await scheduledResets.check(id);
+    } catch (error) {
+      console.error(
+        `! [RESET] Scheduled reset failed for ${login}:`,
+        error.message,
+      );
+    }
+  }, 5000);
+
+  // Recap: note each day the channel is live, and who is in chat while it is.
+  setChannelInterval(async () => {
+    const runtime = getChannelRuntime();
+    try {
+      await isStreamerLive();
+      const streamStartedAt = getConfirmedStreamStart();
+      if (!streamStartedAt) {
+        channelState.recapPresenceLastRun = null;
+        return;
+      }
+      recordStreamDay({ channel: runtime.login, streamStartedAt });
+
+      const now = Date.now();
+      channelState.recapPresenceLastRun ??= now;
+      if (
+        now - channelState.recapPresenceLastRun <
+        RECAP_PRESENCE_MINUTES * 60 * 1000
+      )
+        return;
+      channelState.recapPresenceLastRun = now;
+      for (const chatter of await fetchAllChatters(runtime)) {
+        const username = String(chatter.user_login || "").toLowerCase();
+        if (
+          ignoredBots.includes(username) ||
+          username === BOT_USERNAME.toLowerCase()
+        )
+          continue;
+        countForRecap(username, "presence", "minutes", RECAP_PRESENCE_MINUTES);
+      }
+      channelState.recapPresenceLastError = null;
+    } catch (error) {
+      if (channelState.recapPresenceLastError !== error.message) {
+        console.error(
+          `! [RECAP] Time in chat is not being tracked for ${runtime.login}: ${error.message}`,
+        );
+        channelState.recapPresenceLastError = error.message;
+      }
+    }
+  }, 60000);
+
   // Pajbot-style snapshot rewards: at each configured interval, everyone in
   // Twitch's current chatters list receives the full interval reward.
   setChannelInterval(async () => {
@@ -2715,6 +2897,7 @@ async function start() {
           const itemPool = FISHING_ITEMS[rarityTier];
           const item = itemPool[Math.floor(Math.random() * itemPool.length)];
           const itemConfig = ITEMS_REGISTRY[item.name];
+          countForRecap(fish.username, "catch", item.originalName);
 
           if (itemConfig && itemConfig.autoConsume) {
             if (itemConfig.effectType === "instant_points") {
@@ -4159,9 +4342,11 @@ async function start() {
           return;
         }
 
-        await db.run(
-          "INSERT INTO users (username, points) VALUES (?, ?) ON CONFLICT(username) DO UPDATE SET points = ?",
-          [targetUser, amount, amount],
+        await withoutRecapPoints(targetUser, () =>
+          db.run(
+            "INSERT INTO users (username, points) VALUES (?, ?) ON CONFLICT(username) DO UPDATE SET points = ?",
+            [targetUser, amount, amount],
+          ),
         );
         await sendChatMessage(
           `Successfully set ${targetUser}'s points to ${amount}!`,
@@ -4403,6 +4588,7 @@ async function start() {
           const item = validSounds[i];
           const filename = item.filename;
           playsoundCooldowns.set(filename, Date.now());
+          countForRecap(chatterName, "playsound", filename);
           console.log(
             `[PLAYSOUND] ${chatterName} played audio: ${sequence[i].file} (-${isBroadcaster ? 0 : item.cost} point(s)) at ${sequence[i].volume}x volume, ${item.pitch}x pitch`,
           );
@@ -4670,11 +4856,16 @@ async function start() {
           amountPerUser = totalAmountToDeduct;
         }
 
+        // Mods create new points unless they give away a share of their own
+        const isCreated =
+          isMod && amountInput !== "all" && !amountInput.endsWith("%");
         for (const target of targetUsers) {
-          await db.run(
-            "UPDATE users SET points = points + ? WHERE username = ?",
-            [amountPerUser, target],
-          );
+          const give = () =>
+            db.run("UPDATE users SET points = points + ? WHERE username = ?", [
+              amountPerUser,
+              target,
+            ]);
+          await (isCreated ? withoutRecapPoints(target, give) : give());
         }
 
         await sendChatMessage(
@@ -4736,10 +4927,12 @@ async function start() {
           if (tUser) {
             // Prevent going below 0 points
             const newPoints = Math.max(0, tUser.points - amountToDeduct);
-            await db.run("UPDATE users SET points = ? WHERE username = ?", [
-              newPoints,
-              target,
-            ]);
+            await withoutRecapPoints(target, () =>
+              db.run("UPDATE users SET points = ? WHERE username = ?", [
+                newPoints,
+                target,
+              ]),
+            );
           }
         }
 
@@ -4775,7 +4968,9 @@ async function start() {
           const threshold = Date.now() - durationMs;
           const ignoredBotsStr = ignoredBots.map((b) => `'${b}'`).join(",");
 
-          await adjustRecentChannelUserPoints(amount, threshold);
+          await withoutRecapPoints("*", () =>
+            adjustRecentChannelUserPoints(amount, threshold),
+          );
           await sendChatMessage(
             `${chatterName} mass added ${amount} points to everyone who chatted in the last ${timeStr}!`,
             chatterName,
@@ -4812,7 +5007,9 @@ async function start() {
           const threshold = Date.now() - durationMs;
           const ignoredBotsStr = ignoredBots.map((b) => `'${b}'`).join(",");
 
-          await adjustRecentChannelUserPoints(-amount, threshold);
+          await withoutRecapPoints("*", () =>
+            adjustRecentChannelUserPoints(-amount, threshold),
+          );
           await sendChatMessage(
             `${chatterName} mass removed ${amount} points from everyone who chatted in the last ${timeStr}!`,
             chatterName,
@@ -5230,6 +5427,8 @@ async function start() {
             "UPDATE users SET points = points + ? WHERE username = ?",
             [reward, winner],
           );
+          returnStakeForRecap(winner, actualBet);
+          countDuelForRecap(winner, loser);
           await distributeRobinHoodTax(taxAmount);
 
           await updateUserStat(winner, "duels_played", 1);
@@ -5279,6 +5478,7 @@ async function start() {
             "UPDATE users SET points = points + ? WHERE username = ?",
             [lossAmount, target],
           );
+          countDuelForRecap(target, chatterName);
 
           await updateUserStat(chatterName, "duels_played", 1);
           await updateUserStat(target, "duels_played", 1);
@@ -5309,6 +5509,7 @@ async function start() {
                 "UPDATE users SET points = points + ? WHERE username = ?",
                 [betAmount, chatterName],
               );
+              returnStakeForRecap(chatterName, betAmount);
               activeDuels.delete(target);
             }
           }
@@ -5353,6 +5554,7 @@ async function start() {
               "UPDATE users SET points = points + ? WHERE username = ?",
               [duel.amount, duel.challenger],
             );
+            returnStakeForRecap(duel.challenger, duel.amount);
             console.log(
               `[DUEL BLOCKED] ${chatterName} denied from !acceptduel (${accepterCheck.reason})`,
             );
@@ -5369,6 +5571,7 @@ async function start() {
             "UPDATE users SET points = points + ? WHERE username = ?",
             [duel.amount, duel.challenger],
           );
+          returnStakeForRecap(duel.challenger, duel.amount);
           const msg = duelBrokeMessages[
             Math.floor(Math.random() * duelBrokeMessages.length)
           ]
@@ -5411,6 +5614,7 @@ async function start() {
             "UPDATE users SET points = points + ? WHERE username = ?",
             [refund, loser],
           );
+          returnStakeForRecap(loser, refund);
           loserPenalty -= refund;
           profit = Math.max(0, profit - refund);
         }
@@ -5436,6 +5640,8 @@ async function start() {
           "UPDATE users SET points = points + ? WHERE username = ?",
           [duel.amount + finalProfit, winner],
         ); // refund original bet + profit
+        returnStakeForRecap(winner, duel.amount);
+        countDuelForRecap(winner, loser);
         await distributeRobinHoodTax(taxAmount);
 
         const reward = duel.amount + finalProfit; // used for stats and messages
@@ -5483,6 +5689,7 @@ async function start() {
               "UPDATE users SET points = points + ? WHERE username = ?",
               [duel.amount, duel.challenger],
             );
+            returnStakeForRecap(duel.challenger, duel.amount);
             console.log(
               `[DUEL BLOCKED] ${chatterName} denied from !acceptduel (${accepterCheck.reason})`,
             );
@@ -5494,6 +5701,7 @@ async function start() {
           "UPDATE users SET points = points + ? WHERE username = ?",
           [duel.amount, duel.challenger],
         );
+        returnStakeForRecap(duel.challenger, duel.amount);
 
         await sendChatMessage(
           `${chatterName} has declined the duel from ${duel.challenger}! Points refunded.`,
@@ -5909,6 +6117,7 @@ async function start() {
                   "UPDATE users SET points = points + ? WHERE username = ?",
                   [data.spent, user],
                 );
+                returnStakeForRecap(user, data.spent);
               }
               clearChatWarState();
               return;
@@ -5939,6 +6148,7 @@ async function start() {
                   "UPDATE users SET points = points + ? WHERE username = ?",
                   [data.spent, user],
                 );
+                returnStakeForRecap(user, data.spent);
                 let finalProfit = profit;
                 if (profit > 0) {
                   finalProfit = await addPointsWithBonus(
@@ -6171,6 +6381,7 @@ async function start() {
             "UPDATE users SET points = points + ? WHERE username = ?",
             [data.spent, user],
           );
+          returnStakeForRecap(user, data.spent);
           refunded += data.spent;
         }
 
@@ -6691,6 +6902,7 @@ async function start() {
                 "UPDATE users SET points = points + ? WHERE username = ?",
                 [payout, user],
               );
+              returnStakeForRecap(user, Math.min(payout, userBet.amount));
 
               await updateUserStat(user, "bets_won", 1);
               await updateUserStat(user, "bets_points_won", profit);
@@ -6774,6 +6986,7 @@ async function start() {
             "UPDATE users SET points = points + ? WHERE username = ?",
             [userBet.amount, user],
           );
+          returnStakeForRecap(user, userBet.amount);
           refunded += userBet.amount;
         }
 
@@ -6883,6 +7096,11 @@ async function start() {
           "UPDATE users SET points = points - ? WHERE username = ?",
           [betAmount - (previousBet?.amount ?? 0), chatterName],
         );
+        // Lowering a bet gives part of it back
+        returnStakeForRecap(
+          chatterName,
+          (previousBet?.amount ?? 0) - betAmount,
+        );
 
         if (previousBet) {
           bet.pools[previousBet.choice] -= previousBet.amount;
@@ -6989,6 +7207,7 @@ async function start() {
           "UPDATE users SET points = points + ? WHERE username = ?",
           [userBet.amount, chatterName],
         );
+        returnStakeForRecap(chatterName, userBet.amount);
 
         bet.pools[userBet.choice] -= userBet.amount;
         bet.totalPool -= userBet.amount;
@@ -8932,6 +9151,7 @@ async function start() {
                     }
                   }
 
+                  const recapEmotes = new Map();
                   if (lastSeenText && !lastSeenText.startsWith("!")) {
                     const realChatRecord =
                       pendingActivityUpdates.get(chatterName);
@@ -8962,6 +9182,7 @@ async function start() {
                           name,
                           (pendingEmoteCounts.get(name) || 0) + 1,
                         );
+                        recapEmotes.set(name, (recapEmotes.get(name) || 0) + 1);
                         if (fragment.emote?.id) {
                           pendingEmoteUrls.set(
                             name,
@@ -8975,6 +9196,10 @@ async function start() {
                           pendingEmoteCounts.set(
                             word,
                             (pendingEmoteCounts.get(word) || 0) + 1,
+                          );
+                          recapEmotes.set(
+                            word,
+                            (recapEmotes.get(word) || 0) + 1,
                           );
                           const tpUrl = thirdPartyEmotes.get(word)?.url;
                           if (tpUrl) pendingEmoteUrls.set(word, tpUrl);
@@ -8993,6 +9218,21 @@ async function start() {
                         list.push(epmNow);
                       }
                     }
+                  }
+
+                  const isBot =
+                    chatterName === BOT_USERNAME.toLowerCase() ||
+                    /(^|,)bot\//.test(tags["badges"] || "");
+                  if (lastSeenText && !isBot) {
+                    recordMessage({
+                      channel: getCurrentChannelLogin(),
+                      username: chatterName,
+                      twitchUserId,
+                      isCommand: lastSeenText.startsWith("!"),
+                      emotes: recapEmotes,
+                      streamStartedAt: getConfirmedStreamStart(),
+                      at: now,
+                    });
                   }
                 }
 
