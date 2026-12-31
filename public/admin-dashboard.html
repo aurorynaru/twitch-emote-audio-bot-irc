@@ -278,25 +278,39 @@
     }
 
     /* Data Table CSS */
+    .table-scroll {
+      width: 100%;
+      overflow-x: auto;
+      border-radius: 6px;
+    }
+    .card {
+      overflow-x: auto;
+    }
     .data-table {
       width: 100%;
       border-collapse: collapse;
       margin-top: 10px;
+      font-size: 13.5px;
     }
     .data-table th, .data-table td {
-      padding: 12px 15px;
+      padding: 10px 12px;
       text-align: left;
       border-bottom: 1px solid #3a3a44;
       color: #efeff1;
+      vertical-align: middle;
     }
     .data-table th {
       background-color: #0e0e10;
       color: #bf94ff;
       font-weight: bold;
       border-bottom: 2px solid #3a3a44;
+      white-space: nowrap;
     }
     .data-table tbody tr:hover {
       background-color: #2a2a30;
+    }
+    #itemsTable td:last-child {
+      white-space: nowrap;
     }
     
     .sub-tab-btn {
@@ -318,6 +332,456 @@
       background: #bf94ff;
       color: #000;
     }
+
+    /* Variation A: Slim top bar, grouped left sidebar, and horizontal setting row panels */
+    header.admin-topbar {
+      height: 54px;
+      background-color: #1f1f23;
+      border-bottom: 1px solid #3a3a44;
+      padding: 0 20px;
+      position: sticky;
+      top: 0;
+      z-index: 120;
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+    .topbar-left h1 {
+      margin: 0;
+      font-size: 17px;
+      color: #bf94ff;
+      white-space: nowrap;
+    }
+    .topbar-sep {
+      color: #52525b;
+      user-select: none;
+    }
+    .topbar-channel {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin: 0;
+      font-size: 13px;
+      font-weight: 600;
+      color: #adadb8;
+    }
+    .topbar-channel select {
+      min-width: 175px;
+      padding: 6px 10px;
+      font-size: 13px;
+      border-color: #4f4f5a;
+    }
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .topbar-refresh-btn {
+      background: #2b2b33;
+      color: #00ff7f;
+      border: 1px solid #3a3a44;
+      padding: 6px 12px;
+      border-radius: 5px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background-color 0.2s, color 0.2s, border-color 0.2s;
+    }
+    .topbar-refresh-btn:hover {
+      background: #bf94ff;
+      color: #000;
+      border-color: #bf94ff;
+    }
+    .admin-shell {
+      display: flex;
+      min-height: calc(100vh - 54px);
+      align-items: stretch;
+    }
+    .admin-sidebar {
+      width: 240px;
+      flex-shrink: 0;
+      background-color: #1f1f23;
+      border-right: 1px solid #3a3a44;
+      display: flex;
+      flex-direction: column;
+      position: sticky;
+      top: 54px;
+      height: calc(100vh - 54px);
+      overflow-y: auto;
+      padding: 14px 10px;
+      box-sizing: border-box;
+    }
+    .sidebar-nav {
+      display: flex;
+      flex-direction: column;
+      flex-wrap: nowrap;
+      justify-content: flex-start;
+      align-items: stretch;
+      gap: 16px;
+      padding-bottom: 0;
+      flex: 1;
+    }
+    .nav-group-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #71717a;
+      padding: 0 10px 4px 10px;
+    }
+    .nav-group-items {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .admin-sidebar .tab-btn {
+      width: 100%;
+      text-align: left;
+      padding: 8px 12px;
+      font-size: 13.5px;
+      font-weight: 500;
+      border: none;
+      border-left: 2px solid transparent;
+      border-radius: 5px;
+      background: transparent;
+      color: #adadb8;
+      cursor: pointer;
+      transition: background-color 0.15s, color 0.15s, border-color 0.15s;
+    }
+    .admin-sidebar .tab-btn:hover {
+      background: #2b2b33;
+      color: #efeff1;
+    }
+    .admin-sidebar .tab-btn.active {
+      background: rgba(145, 70, 255, 0.18);
+      color: #efeff1;
+      font-weight: 600;
+      border-left-color: #bf94ff;
+      border-bottom: none;
+    }
+    .sidebar-footer {
+      margin-top: 16px;
+      padding-top: 12px;
+      border-top: 1px solid #2e2e36;
+    }
+    .sidebar-logout-btn {
+      width: 100%;
+      background: #2b2b33;
+      color: #ff4a4a;
+      border: 1px solid #3a3a44;
+      padding: 8px 12px;
+      border-radius: 5px;
+      cursor: pointer;
+      font-size: 13.5px;
+      font-weight: 600;
+      text-align: left;
+      transition: background-color 0.2s, color 0.2s, border-color 0.2s;
+    }
+    .sidebar-logout-btn:hover {
+      background: #ff4a4a;
+      color: #000;
+      border-color: #ff4a4a;
+    }
+    .admin-main {
+      flex: 1;
+      min-width: 0;
+    }
+    .admin-main .container {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 24px 32px 48px 32px;
+    }
+    .settings-section {
+      margin-bottom: 28px;
+    }
+    .settings-section-title {
+      margin: 0 0 10px 0;
+      font-size: 15px;
+      font-weight: 600;
+      color: #bf94ff;
+    }
+    .settings-panel {
+      background-color: #1f1f23;
+      border: 1px solid #3a3a44;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      padding: 15px 20px;
+      border-bottom: 1px solid #2e2e36;
+    }
+    .setting-row:last-of-type {
+      border-bottom: none;
+    }
+    .setting-meta {
+      flex: 1;
+      min-width: 0;
+    }
+    .setting-meta label {
+      display: block;
+      margin: 0 0 3px 0;
+      font-size: 14px;
+      font-weight: 600;
+      color: #efeff1;
+    }
+    .setting-desc {
+      font-size: 12.5px;
+      color: #adadb8;
+      line-height: 1.4;
+    }
+    .setting-control {
+      width: 280px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+    .setting-control input[type="text"],
+    .setting-control input[type="number"],
+    .setting-control input[type="password"],
+    .setting-control select {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px 10px;
+      font-size: 13.5px;
+    }
+    .settings-panel-footer {
+      background: #18181b;
+      border-top: 1px solid #2e2e36;
+      padding: 12px 20px;
+      display: flex;
+      justify-content: flex-end;
+    }
+    .settings-panel-footer .save-btn {
+      padding: 8px 18px;
+      font-size: 13.5px;
+    }
+    @media (max-width: 900px) {
+      .admin-shell {
+        flex-direction: column;
+      }
+      .admin-sidebar {
+        width: 100%;
+        height: auto;
+        position: static;
+        border-right: none;
+        border-bottom: 1px solid #3a3a44;
+      }
+      .setting-row {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+      }
+      .setting-control {
+        width: 100%;
+        justify-content: flex-start;
+      }
+      .admin-main .container {
+        padding: 18px 16px 36px 16px;
+      }
+    }
+
+    /* Command Config filterable expandable list (Supabase / Amplitude pattern) */
+    .cmd-page-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .cmd-page-header h2 {
+      margin: 0;
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+    .cmd-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .cmd-toolbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      flex: 1;
+    }
+    .cmd-search-input {
+      padding: 8px 12px;
+      border-radius: 5px;
+      border: 1px solid #3f3f46;
+      background: #0e0e10;
+      color: #efeff1;
+      width: 240px;
+      font-size: 13.5px;
+    }
+    .cmd-search-input:focus {
+      outline: none;
+      border-color: #bf94ff;
+    }
+    .cmd-filter-group {
+      display: inline-flex;
+      background: #1f1f23;
+      border: 1px solid #3a3a44;
+      border-radius: 6px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .cmd-filter-btn {
+      background: transparent;
+      border: none;
+      color: #adadb8;
+      padding: 6px 11px;
+      border-radius: 4px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 0.15s, color 0.15s;
+    }
+    .cmd-filter-btn:hover {
+      color: #efeff1;
+    }
+    .cmd-filter-btn.active {
+      background: rgba(145, 70, 255, 0.25);
+      color: #efeff1;
+    }
+    .cmd-expand-all-btn {
+      background: #2b2b33;
+      border: 1px solid #3a3a44;
+      color: #adadb8;
+      padding: 7px 12px;
+      border-radius: 5px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .cmd-expand-all-btn:hover {
+      color: #efeff1;
+      border-color: #bf94ff;
+    }
+    .cmd-list {
+      background: #1f1f23;
+      border: 1px solid #3a3a44;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .cmd-row {
+      border-bottom: 1px solid #2e2e36;
+    }
+    .cmd-row:last-child {
+      border-bottom: none;
+    }
+    .cmd-row-summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 13px 18px;
+      cursor: pointer;
+      user-select: none;
+      transition: background-color 0.15s;
+    }
+    .cmd-row-summary:hover {
+      background: rgba(255, 255, 255, 0.025);
+    }
+    .cmd-row-main {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .cmd-row-name {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 14px;
+      font-weight: 700;
+      color: #00ff7f;
+      min-width: 145px;
+    }
+    .cmd-row-badges {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .cmd-badge {
+      font-size: 11.5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #2b2b33;
+      border: 1px solid #3f3f46;
+      color: #adadb8;
+    }
+    .cmd-badge.disabled {
+      background: rgba(239, 68, 68, 0.15);
+      border-color: rgba(239, 68, 68, 0.4);
+      color: #fca5a5;
+    }
+    .cmd-badge.accent {
+      background: rgba(191, 148, 255, 0.15);
+      border-color: rgba(191, 148, 255, 0.4);
+      color: #d8b4fe;
+    }
+    .cmd-row-chevron {
+      font-size: 12.5px;
+      color: #adadb8;
+      flex-shrink: 0;
+    }
+    .cmd-row-body {
+      display: none;
+      padding: 16px 18px 18px 18px;
+      background: #18181b;
+      border-top: 1px solid #2e2e36;
+    }
+    .cmd-row.expanded .cmd-row-body {
+      display: block;
+    }
+    .cmd-toggles-bar {
+      display: flex;
+      gap: 24px;
+      flex-wrap: wrap;
+      padding-bottom: 14px;
+      margin-bottom: 14px;
+      border-bottom: 1px solid #2b2b33;
+    }
+    .cmd-toggle-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: #efeff1;
+      margin: 0;
+    }
+    .cmd-fields-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 14px;
+    }
+    .cmd-fields-grid .form-group {
+      margin-bottom: 0;
+    }
   </style>
 </head>
 <body>
@@ -325,60 +789,98 @@
     Loading Dashboard...
   </div>
 
-<header style="display: flex; flex-direction: row; align-items: center; justify-content: space-between; padding: 15px 20px; gap: 10px;">
-  <div style="display: flex; align-items: center; gap: 20px; flex-shrink: 0;">
-    <h1 style="margin: 0;">Admin Dashboard</h1>
-    <label for="channelSwitcher" style="display:flex; align-items:center; gap:8px; margin:0; color:#adadb8;">
+<header class="admin-topbar">
+  <div class="topbar-left">
+    <h1>Admin Dashboard</h1>
+    <span class="topbar-sep">/</span>
+    <label for="channelSwitcher" class="topbar-channel">
       Managing
-      <select id="channelSwitcher" style="min-width:170px; padding:7px 10px; border-color:#bf94ff;">
+      <select id="channelSwitcher">
         <option>Loading streams...</option>
       </select>
     </label>
-    <div style="display: flex; gap: 10px;">
-        <button onclick="loadConfig(); const i = this.querySelector('span'); i.style.transform = 'rotate(360deg)'; setTimeout(() => i.style.transform = 'none', 300);" style="background: #3a3a44; color: #00ff7f; border: none; padding: 6px; border-radius: 4px; cursor: pointer; transition: all 0.2s; display: flex; align-items: center; justify-content: center; width: 32px; height: 32px;" onmouseover="this.style.background='#bf94ff'; this.style.color='#000';" onmouseout="this.style.background='#3a3a44'; this.style.color='#00ff7f';" title="Refresh Dashboard"><span style="display:inline-block; transition: transform 0.4s ease; font-size: 1.4em; line-height: 1;">&#8635;</span></button>
-        <button onclick="logoutAdmin()" style="background: #3a3a44; color: #ff4a4a; border: none; padding: 6px 12px; border-radius: 4px; cursor: pointer; transition: all 0.2s;" onmouseover="this.style.background='#ff4a4a'; this.style.color='#000';" onmouseout="this.style.background='#3a3a44'; this.style.color='#ff4a4a';">Logout</button>
-    </div>
     <div id="status"></div>
   </div>
-  <div class="tabs" style="padding-bottom: 0; margin: 0; flex-wrap: wrap;">
-    <button class="tab-btn active" data-target="tab-global">Stream Settings</button>
-    <button class="tab-btn" data-target="tab-commands">Command Config</button>
-    <button class="tab-btn" data-target="tab-custom">Custom Commands</button>
-    <button class="tab-btn" data-target="tab-users">User Management</button>
-    <button class="tab-btn" data-target="tab-items">Items</button>
-    <button class="tab-btn" data-target="tab-system">System Actions</button>
-    <button class="tab-btn" data-target="tab-playsounds">Playsounds</button>
-    <button class="tab-btn" data-target="tab-routes">Links</button>
-    <button class="tab-btn" data-target="tab-submissions">User Submissions</button>
-    <button class="tab-btn" data-target="tab-manage-data">Manage Data</button>
-    <button class="tab-btn" data-target="tab-audit">Audit Logs</button>
-    <button class="tab-btn" data-target="tab-admin-users" id="adminUsersTabBtn" style="display: none;">Admin Management</button>
-    <button class="tab-btn" data-target="tab-reference">Command Reference</button>
+  <div class="topbar-right">
+    <button type="button" class="topbar-refresh-btn" onclick="loadConfig(); const i = this.querySelector('span'); i.style.transform = 'rotate(360deg)'; setTimeout(() => i.style.transform = 'none', 300);" title="Refresh Dashboard"><span style="display:inline-block; transition: transform 0.4s ease; font-size: 1.2em; line-height: 1;">&#8635;</span> Refresh</button>
   </div>
 </header>
 
+<div class="admin-shell">
+  <aside class="admin-sidebar">
+    <nav class="sidebar-nav">
+      <div>
+        <div class="nav-group-label">Configuration</div>
+        <div class="nav-group-items">
+          <button class="tab-btn active" data-target="tab-global">Stream Settings</button>
+          <button class="tab-btn" data-target="tab-commands">Command Config</button>
+          <button class="tab-btn" data-target="tab-custom">Custom Commands</button>
+        </div>
+      </div>
+      <div>
+        <div class="nav-group-label">Economy &amp; Media</div>
+        <div class="nav-group-items">
+          <button class="tab-btn" data-target="tab-users">User Management</button>
+          <button class="tab-btn" data-target="tab-items">Items</button>
+          <button class="tab-btn" data-target="tab-playsounds">Playsounds</button>
+        </div>
+      </div>
+      <div>
+        <div class="nav-group-label">Moderation</div>
+        <div class="nav-group-items">
+          <button class="tab-btn" data-target="tab-submissions">User Submissions</button>
+          <button class="tab-btn" data-target="tab-manage-data">Manage Data</button>
+          <button class="tab-btn" data-target="tab-audit">Audit Logs</button>
+        </div>
+      </div>
+      <div>
+        <div class="nav-group-label">System</div>
+        <div class="nav-group-items">
+          <button class="tab-btn" data-target="tab-system">System Actions</button>
+          <button class="tab-btn" data-target="tab-routes">Links</button>
+          <button class="tab-btn" data-target="tab-admin-users" id="adminUsersTabBtn" style="display: none;">Admin Management</button>
+          <button class="tab-btn" data-target="tab-reference">Command Reference</button>
+        </div>
+      </div>
+    </nav>
+    <div class="sidebar-footer">
+      <button type="button" class="sidebar-logout-btn" onclick="logoutAdmin()">Logout</button>
+    </div>
+  </aside>
+
+  <main class="admin-main">
 <div class="container">
 
   <div id="tab-global" class="tab-pane active">
-    <h2>Global Settings</h2>
+    <h2>Stream Settings</h2>
     <div id="globalSettingsGrid">
       <!-- Global config inputs injected here -->
-    </div>
-    <div style="position: sticky; bottom: 20px; text-align: right; z-index: 90; margin-top: 20px; pointer-events: none;">
-      <button class="save-btn save-global-btn" style="pointer-events: auto; box-shadow: 0 4px 15px rgba(145, 70, 255, 0.4);">Save Global Settings</button>
     </div>
   </div>
 
   <div id="tab-commands" class="tab-pane">
-    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
-      <h2 style="margin: 0;">Command Configuration</h2>
-      <input type="text" id="commandConfigSearch" placeholder="Search commands..." oninput="filterCommandCards('commandsGrid', this.value)" style="padding: 6px; border-radius: 4px; border: 1px solid #3f3f46; background: #18181b; color: #fff; width: 250px;">
+    <div class="cmd-page-header">
+      <h2>Command Configuration</h2>
+      <button type="button" class="save-btn save-commands-btn" style="padding: 9px 18px; font-size: 14px;">Save Command Config</button>
     </div>
-    <div class="grid" id="commandsGrid">
-      <!-- Command cards injected here -->
+    <div class="cmd-toolbar">
+      <div class="cmd-toolbar-left">
+        <input type="text" id="commandConfigSearch" class="cmd-search-input" placeholder="Search commands..." oninput="filterCommandCards('commandsGrid', this.value)">
+        <div class="cmd-filter-group" id="cmdStatusFilters">
+          <button type="button" class="cmd-filter-btn active" data-filter="all" onclick="setCommandFilter('all')">All</button>
+          <button type="button" class="cmd-filter-btn" data-filter="active" onclick="setCommandFilter('active')">Active</button>
+          <button type="button" class="cmd-filter-btn" data-filter="disabled" onclick="setCommandFilter('disabled')">Disabled</button>
+          <button type="button" class="cmd-filter-btn" data-filter="sub_only" onclick="setCommandFilter('sub_only')">Sub-Only</button>
+          <button type="button" class="cmd-filter-btn" data-filter="offline_only" onclick="setCommandFilter('offline_only')">Offline-Only</button>
+        </div>
+      </div>
+      <button type="button" class="cmd-expand-all-btn" id="toggleAllCmdRowsBtn" onclick="toggleAllCommandRows()">Expand All</button>
+    </div>
+    <div class="cmd-list" id="commandsGrid">
+      <!-- Command rows injected here -->
     </div>
     <div style="position: sticky; bottom: 20px; text-align: right; z-index: 90; margin-top: 20px; pointer-events: none;">
-      <button class="save-btn save-commands-btn" style="pointer-events: auto; box-shadow: 0 4px 15px rgba(145, 70, 255, 0.4);">Save Command Config</button>
+      <button type="button" class="save-btn save-commands-btn" style="pointer-events: auto; box-shadow: 0 4px 15px rgba(145, 70, 255, 0.4);">Save Command Config</button>
     </div>
   </div>
 
@@ -650,27 +1152,28 @@
     </div>
 
     <div class="card">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 15px;">
         <h3 style="margin: 0;">Existing Items</h3>
-        <div style="display: flex; gap: 15px; align-items: center;">
+        <div style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap;">
           <div>
-            <input type="text" id="itemSearchFilter" placeholder="Search items..." oninput="loadItems()" style="padding: 6px; border-radius: 4px; border: 1px solid #3f3f46; background: #18181b; color: #fff;">
+            <input type="text" id="itemSearchFilter" placeholder="Search items..." oninput="loadItems()" style="padding: 6px 10px; border-radius: 4px; border: 1px solid #3f3f46; background: #18181b; color: #fff;">
           </div>
           <div>
-            <label style="color: #adadb8; margin-right: 10px;">Filter Effect:</label>
-            <select id="itemEffectFilter" style="padding: 6px; background: #18181b; color: #fff; border: 1px solid #3f3f46; border-radius: 4px;" onchange="loadItems()">
+            <label style="color: #adadb8; margin-right: 8px;">Filter Effect:</label>
+            <select id="itemEffectFilter" style="padding: 6px 8px; background: #18181b; color: #fff; border: 1px solid #3f3f46; border-radius: 4px;" onchange="loadItems()">
               <option value="">All Effects</option>
             </select>
           </div>
           <div>
-            <label style="color: #adadb8; margin-right: 10px;">Sort by:</label>
-            <select id="itemSortSelect" style="padding: 6px; background: #18181b; color: #fff; border: 1px solid #3f3f46; border-radius: 4px;" onchange="loadItems()">
+            <label style="color: #adadb8; margin-right: 8px;">Sort by:</label>
+            <select id="itemSortSelect" style="padding: 6px 8px; background: #18181b; color: #fff; border: 1px solid #3f3f46; border-radius: 4px;" onchange="loadItems()">
               <option value="rarity">Rarity (Legendary -> Common)</option>
               <option value="name">Name (A -> Z)</option>
             </select>
           </div>
         </div>
       </div>
+      <div class="table-scroll">
       <table class="data-table" id="itemsTable">
         <thead>
           <tr>
@@ -689,6 +1192,7 @@
           <!-- Injected via JS -->
         </tbody>
       </table>
+      </div>
     </div>
   </div>
   <div id="tab-system" class="tab-pane">
@@ -1076,6 +1580,8 @@
     </div>
   </div>
 
+</div>
+  </main>
 </div>
 
 <script>
@@ -1467,10 +1973,53 @@
     } catch (e) { alert(e); }
   }
 
+  let activeCommandStatusFilter = 'all';
+
+  function setCommandFilter(filter) {
+    activeCommandStatusFilter = filter;
+    document.querySelectorAll('#cmdStatusFilters .cmd-filter-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.filter === filter);
+    });
+    const searchInput = document.getElementById('commandConfigSearch');
+    filterCommandCards('commandsGrid', searchInput ? searchInput.value : '');
+  }
+
+  function toggleAllCommandRows() {
+    const rows = document.querySelectorAll('#commandsGrid .cmd-row');
+    const anyCollapsed = Array.from(rows).some(r => r.style.display !== 'none' && !r.classList.contains('expanded'));
+    rows.forEach(r => {
+      if (r.style.display === 'none') return;
+      r.classList.toggle('expanded', anyCollapsed);
+      const chev = r.querySelector('.cmd-row-chevron');
+      if (chev) chev.textContent = anyCollapsed ? 'Hide ▴' : 'Configure ▾';
+    });
+    const btn = document.getElementById('toggleAllCmdRowsBtn');
+    if (btn) btn.textContent = anyCollapsed ? 'Collapse All' : 'Expand All';
+  }
+
   function filterCommandCards(gridId, searchTerm) {
-    const term = searchTerm.toLowerCase();
+    const term = (searchTerm || '').toLowerCase();
     const grid = document.getElementById(gridId);
     if (!grid) return;
+
+    if (gridId === 'commandsGrid') {
+      const rows = grid.querySelectorAll('.cmd-row');
+      rows.forEach(row => {
+        const name = (row.dataset.cmd || '').toLowerCase();
+        const matchesSearch = !term || name.includes(term);
+        const isDisabled = row.dataset.disabled === 'true';
+        const isSubOnly = row.dataset.subonly === 'true';
+        const isOfflineOnly = row.dataset.offlineonly === 'true';
+        let matchesFilter = true;
+        if (activeCommandStatusFilter === 'active') matchesFilter = !isDisabled;
+        else if (activeCommandStatusFilter === 'disabled') matchesFilter = isDisabled;
+        else if (activeCommandStatusFilter === 'sub_only') matchesFilter = isSubOnly;
+        else if (activeCommandStatusFilter === 'offline_only') matchesFilter = isOfflineOnly;
+        row.style.display = (matchesSearch && matchesFilter) ? 'block' : 'none';
+      });
+      return;
+    }
+
     const cards = grid.querySelectorAll('.card');
     cards.forEach(card => {
       const title = card.querySelector('h3');
@@ -1553,22 +2102,19 @@
 
     for (const [catName, keys] of Object.entries(categories)) {
       const section = document.createElement('div');
-      section.style.marginBottom = '30px';
+      section.className = 'settings-section';
 
       const header = document.createElement('h3');
+      header.className = 'settings-section-title';
       header.textContent = catName;
-      header.style.borderBottom = '1px solid #3f3f46';
-      header.style.paddingBottom = '8px';
-      header.style.marginBottom = '15px';
-      header.style.color = '#bf94ff';
 
-      const grid = document.createElement('div');
-      grid.className = 'grid';
+      const panel = document.createElement('div');
+      panel.className = 'settings-panel';
 
       keys.forEach(g => {
         const value = configData.globalConfig[g.key] !== undefined && configData.globalConfig[g.key] !== '' ? configData.globalConfig[g.key] : g.def;
-        const card = document.createElement('div');
-        card.className = 'card';
+        const row = document.createElement('div');
+        row.className = 'setting-row';
         
         let inputHtml = '';
         if (g.type === 'checkbox') {
@@ -1584,24 +2130,30 @@
         
         if (g.key === 'banned_words_list') {
           inputHtml = `
-            <div style="display: flex; gap: 10px;">
-              <input type="password" id="bannedWordsInput" data-key="${g.key}" value="${value}" style="flex: 1;" readonly>
-              <button type="button" class="save-btn" id="toggleBannedWordsBtn" style="padding: 10px; background: #3f3f46;" onclick="requestUnhideBannedWords()">Show</button>
-            </div>
+            <input type="password" id="bannedWordsInput" data-key="${g.key}" value="${value}" style="flex: 1;" readonly>
+            <button type="button" class="save-btn" id="toggleBannedWordsBtn" style="padding: 8px 12px; font-size: 13px; background: #2b2b33; border: 1px solid #4f4f5a;" onclick="requestUnhideBannedWords()">Show</button>
           `;
         }
 
-        card.innerHTML = `
-          <div class="form-group">
-            <label>${g.label} <span class="tooltip-icon" data-tooltip="${g.tooltip || 'Global configuration setting'}">ⓘ</span></label>
+        row.innerHTML = `
+          <div class="setting-meta">
+            <label>${g.label}</label>
+            ${g.tooltip ? `<div class="setting-desc">${g.tooltip}</div>` : ''}
+          </div>
+          <div class="setting-control">
             ${inputHtml}
           </div>
         `;
-        grid.appendChild(card);
+        panel.appendChild(row);
       });
 
+      const footer = document.createElement('div');
+      footer.className = 'settings-panel-footer';
+      footer.innerHTML = `<button type="button" class="save-btn save-global-btn">Save Global Settings</button>`;
+      panel.appendChild(footer);
+
       section.appendChild(header);
-      section.appendChild(grid);
+      section.appendChild(panel);
       globalGrid.appendChild(section);
     }
 
@@ -1616,61 +2168,44 @@
     for (const [cmdName, schema] of Object.entries(configData.commandConfigSchema)) {
       if (cmdName === '!global') continue;
 
-      const card = document.createElement('div');
-      card.className = 'card';
-      
-      let html = `<h3>${cmdName} <span class="tooltip-icon" data-tooltip="Configure execution rules and costs for the ${cmdName} command.">ⓘ</span></h3>`;
-      
-      // Sub Only toggle
       const isSubOnly = configData.globalConfig[`cmd_${cmdName}_sub_only`] === 'true';
-      html += `
-        <div class="form-group row">
-          <label>Subscribers Only</label>
-          <input type="checkbox" data-key="cmd_${cmdName}_sub_only" ${isSubOnly ? 'checked' : ''}>
-        </div>
-      `;
-
-      // Offline Only toggle
       const isOfflineOnly = configData.globalConfig[`cmd_${cmdName}_offline_only`] === 'true';
-      html += `
-        <div class="form-group row">
-          <label>Offline Only <span class="tooltip-icon" data-tooltip="If checked, this command will only work when the stream is offline.">ⓘ</span></label>
-          <input type="checkbox" data-key="cmd_${cmdName}_offline_only" ${isOfflineOnly ? 'checked' : ''}>
-        </div>
-      `;
-
-      // Disabled toggle
       const disabledRaw = configData.globalConfig[`cmd_${cmdName}_disabled_until`];
       const isDisabled = disabledRaw === 'forever' || (!isNaN(parseInt(disabledRaw)) && Date.now() < parseInt(disabledRaw));
-      html += `
-        <div class="form-group row">
-          <label>Disable Command</label>
-          <input type="checkbox" data-key="cmd_${cmdName}_disabled" ${isDisabled ? 'checked' : ''}>
-        </div>
-      `;
 
-      // Allowed Users (per-command whitelist)
       const allowedUsersKey = `cmd_${cmdName}_allowed_users`;
       const allowedUsersVal = String(configData.globalConfig[allowedUsersKey] || '')
         .replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      html += `
+
+      const badges = [];
+      if (isDisabled) badges.push('<span class="cmd-badge disabled">Disabled</span>');
+      if (isSubOnly) badges.push('<span class="cmd-badge accent">Sub Only</span>');
+      if (isOfflineOnly) badges.push('<span class="cmd-badge accent">Offline Only</span>');
+
+      let fieldsHtml = `
         <div class="form-group">
           <label>Allowed Users <span class="tooltip-icon" data-tooltip="Comma-separated usernames that can use this command even without mod/broadcaster. Cooldowns, cost and other restrictions still apply.">ⓘ</span></label>
           <input type="text" data-key="${allowedUsersKey}" value="${allowedUsersVal}" placeholder="user1, user2">
         </div>
       `;
 
-      // Schema fields (cost, cooldown, duration, size, max_limit)
+      // Schema fields (cost, cooldown, duration, size, max_limit, max_combo)
       schema.forEach(field => {
         const configKey = `cmd_${cmdName}_${field}`;
         const def = commandDefaults[`${cmdName}_${field}`] !== undefined ? commandDefaults[`${cmdName}_${field}`] : '0';
         const val = configData.globalConfig[configKey] !== undefined && configData.globalConfig[configKey] !== '' ? configData.globalConfig[configKey] : def;
+        const numVal = parseInt(val, 10);
+        if (field === 'cost' && numVal > 0) badges.push(`<span class="cmd-badge">Cost: ${numVal}</span>`);
+        if (field === 'cooldown' && numVal > 0) badges.push(`<span class="cmd-badge">CD: ${numVal}ms</span>`);
+        if (field === 'max_limit' && numVal > 0) badges.push(`<span class="cmd-badge">Max: ${numVal.toLocaleString()}</span>`);
+        if (field === 'max_combo' && numVal > 0) badges.push(`<span class="cmd-badge">Combo: ${numVal}</span>`);
+
         const fieldLabel = field === 'max_limit'
           ? 'Max Limit (0 = unlimited) <span class="tooltip-icon" data-tooltip="Maximum points allowed per ' + cmdName + '. Set to 0 for no limit.">ⓘ</span>'
           : field === 'max_combo'
             ? 'Max Combo (0 = unlimited) <span class="tooltip-icon" data-tooltip="Maximum number of sounds allowed in a single ' + cmdName + ' combo. Set to 0 for no limit.">ⓘ</span>'
             : `${field.charAt(0).toUpperCase() + field.slice(1)}${(field === 'duration' || field === 'cooldown') ? ' (ms)' : ''}`;
-        html += `
+        fieldsHtml += `
           <div class="form-group">
             <label>${fieldLabel}</label>
             <input type="number" min="0" data-key="${configKey}" value="${val}">
@@ -1680,7 +2215,7 @@
         if (field === 'cooldown') {
           const offlineCdKey = `cmd_${cmdName}_offline_cooldown`;
           const offlineCdVal = configData.globalConfig[offlineCdKey] !== undefined && configData.globalConfig[offlineCdKey] !== '' ? configData.globalConfig[offlineCdKey] : '';
-          html += `
+          fieldsHtml += `
             <div class="form-group">
               <label>Offline Cooldown (ms) <span class="tooltip-icon" data-tooltip="Overrides user cooldown when stream is offline. Leave blank to use online value.">ⓘ</span></label>
               <input type="number" data-key="${offlineCdKey}" value="${offlineCdVal}" placeholder="Use online value">
@@ -1692,7 +2227,8 @@
       // Global Command Cooldown
       const globalCdKey = `cmd_${cmdName}_global_chat_cooldown`;
       const globalCdVal = configData.globalConfig[globalCdKey] !== undefined && configData.globalConfig[globalCdKey] !== '' ? configData.globalConfig[globalCdKey] : '';
-      html += `
+      if (parseInt(globalCdVal, 10) > 0) badges.push(`<span class="cmd-badge">Global CD: ${globalCdVal}ms</span>`);
+      fieldsHtml += `
         <div class="form-group">
           <label>Global Chat Cooldown (ms) <span class="tooltip-icon" data-tooltip="If you ever want to make the entire command have a global chat-wide cooldown (meaning if anyone uses it, no one else can use it)">ⓘ</span></label>
           <input type="number" data-key="${globalCdKey}" value="${globalCdVal}" placeholder="0">
@@ -1702,15 +2238,54 @@
       // Offline Global Command Cooldown
       const globalOfflineCdKey = `cmd_${cmdName}_offline_global_chat_cooldown`;
       const globalOfflineCdVal = configData.globalConfig[globalOfflineCdKey] !== undefined && configData.globalConfig[globalOfflineCdKey] !== '' ? configData.globalConfig[globalOfflineCdKey] : '';
-      html += `
+      fieldsHtml += `
         <div class="form-group">
           <label>Offline Global Chat Cooldown (ms) <span class="tooltip-icon" data-tooltip="Overrides global chat cooldown when stream is offline. Leave blank to use online value.">ⓘ</span></label>
           <input type="number" data-key="${globalOfflineCdKey}" value="${globalOfflineCdVal}" placeholder="Use online value">
         </div>
       `;
 
-      card.innerHTML = html;
-      commandsGrid.appendChild(card);
+      const row = document.createElement('div');
+      row.className = 'cmd-row';
+      row.dataset.cmd = cmdName;
+      row.dataset.disabled = String(isDisabled);
+      row.dataset.subonly = String(isSubOnly);
+      row.dataset.offlineonly = String(isOfflineOnly);
+      row.innerHTML = `
+        <div class="cmd-row-summary">
+          <div class="cmd-row-main">
+            <span class="cmd-row-name">${cmdName}</span>
+            <div class="cmd-row-badges">${badges.join('')}</div>
+          </div>
+          <span class="cmd-row-chevron">Configure ▾</span>
+        </div>
+        <div class="cmd-row-body">
+          <div class="cmd-toggles-bar">
+            <label class="cmd-toggle-item">
+              <input type="checkbox" data-key="cmd_${cmdName}_sub_only" ${isSubOnly ? 'checked' : ''}>
+              Subscribers Only
+            </label>
+            <label class="cmd-toggle-item">
+              <input type="checkbox" data-key="cmd_${cmdName}_offline_only" ${isOfflineOnly ? 'checked' : ''}>
+              Offline Only
+            </label>
+            <label class="cmd-toggle-item">
+              <input type="checkbox" data-key="cmd_${cmdName}_disabled" ${isDisabled ? 'checked' : ''}>
+              Disable Command
+            </label>
+          </div>
+          <div class="cmd-fields-grid">
+            ${fieldsHtml}
+          </div>
+        </div>
+      `;
+
+      row.querySelector('.cmd-row-summary').addEventListener('click', () => {
+        const expanded = row.classList.toggle('expanded');
+        row.querySelector('.cmd-row-chevron').textContent = expanded ? 'Hide ▴' : 'Configure ▾';
+      });
+
+      commandsGrid.appendChild(row);
 
       // --- Reference Card (Command Reference) ---
       const aliases = Object.keys(builtInAliases).filter(alias => builtInAliases[alias] === cmdName);
@@ -1811,47 +2386,46 @@
     } catch (e) { alert(e.message); }
   }
 
-  // Handle saving Global and Command config
-  document.querySelectorAll('.save-global-btn, .save-commands-btn').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const inputs = document.querySelectorAll('input[data-key], select[data-key]');
-      const updatesArray = [];
-      inputs.forEach(input => {
-        let val = input.value;
-        if (input.type === 'checkbox') {
-          val = input.checked ? 'true' : 'false';
-        }
-        if (input.dataset.key.endsWith('_disabled')) {
-          updatesArray.push({ key: input.dataset.key + '_until', value: input.checked ? 'forever' : '0' });
-        } else {
-          updatesArray.push({ key: input.dataset.key, value: val });
-        }
-      });
-
-      const statusEl = document.getElementById('status');
-      statusEl.textContent = 'Saving...';
-      statusEl.className = '';
-
-      try {
-        const res = await fetch('/api/admin/config', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ updates: updatesArray })
-        });
-        const data = await res.json();
-        if (data.success) {
-          statusEl.textContent = 'Changes saved successfully!';
-          statusEl.className = 'success';
-          setTimeout(() => statusEl.textContent = '', 3000);
-        } else {
-          statusEl.textContent = 'Error saving changes.';
-          statusEl.className = 'error';
-        }
-      } catch (e) {
-        statusEl.textContent = 'Network error.';
-        statusEl.className = 'error';
+  // Handle saving Global and Command config (delegated so dynamically rendered section save buttons work)
+  document.addEventListener('click', async (e) => {
+    if (!e.target.closest('.save-global-btn, .save-commands-btn')) return;
+    const inputs = document.querySelectorAll('input[data-key], select[data-key]');
+    const updatesArray = [];
+    inputs.forEach(input => {
+      let val = input.value;
+      if (input.type === 'checkbox') {
+        val = input.checked ? 'true' : 'false';
+      }
+      if (input.dataset.key.endsWith('_disabled')) {
+        updatesArray.push({ key: input.dataset.key + '_until', value: input.checked ? 'forever' : '0' });
+      } else {
+        updatesArray.push({ key: input.dataset.key, value: val });
       }
     });
+
+    const statusEl = document.getElementById('status');
+    statusEl.textContent = 'Saving...';
+    statusEl.className = '';
+
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ updates: updatesArray })
+      });
+      const data = await res.json();
+      if (data.success) {
+        statusEl.textContent = 'Changes saved successfully!';
+        statusEl.className = 'success';
+        setTimeout(() => statusEl.textContent = '', 3000);
+      } else {
+        statusEl.textContent = 'Error saving changes.';
+        statusEl.className = 'error';
+      }
+    } catch (e) {
+      statusEl.textContent = 'Network error.';
+      statusEl.className = 'error';
+    }
   });
 
   // Custom Commands
