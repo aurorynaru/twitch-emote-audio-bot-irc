@@ -478,7 +478,7 @@ const commandConfigSchema = {
   "!declineduel": ["cooldown"],
   "!dueltax": ["cooldown"],
   "!disable": ["cooldown"],
-  "!shoot": ["cost", "duration", "cooldown"],
+  "!shoot": ["cost", "duration", "max_timeout", "cooldown"],
   "!enable": ["cooldown"],
   "!raffle": ["cooldown"],
   "!multiraffle": ["cooldown"],
@@ -6013,9 +6013,18 @@ async function start() {
             newTimeoutUntil = now + durationMs;
           }
 
-          const totalDurationSeconds = Math.ceil(
+          let totalDurationSeconds = Math.ceil(
             (newTimeoutUntil - now) / 1000,
           );
+
+          const maxTimeoutSec = parseInt(
+            globalConfig["cmd_!shoot_max_timeout"] || "0",
+            10,
+          );
+          if (maxTimeoutSec > 0 && totalDurationSeconds > maxTimeoutSec) {
+            totalDurationSeconds = maxTimeoutSec;
+            newTimeoutUntil = now + maxTimeoutSec * 1000;
+          }
 
           const success = await timeoutTwitchUser(
             targetId,

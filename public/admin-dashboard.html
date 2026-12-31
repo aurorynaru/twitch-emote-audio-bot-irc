@@ -1804,6 +1804,7 @@
     '!showemote_duration': 5000,
     '!showemote_size': 150,
     '!shoot_duration': 60000,
+    '!shoot_max_timeout': 0,
     '!playsound_cost': 0,
     '!playsound_max_combo': 5,
   };
@@ -2189,7 +2190,7 @@
         </div>
       `;
 
-      // Schema fields (cost, cooldown, duration, size, max_limit, max_combo)
+      // Schema fields (cost, cooldown, duration, size, max_limit, max_combo, max_timeout)
       schema.forEach(field => {
         const configKey = `cmd_${cmdName}_${field}`;
         const def = commandDefaults[`${cmdName}_${field}`] !== undefined ? commandDefaults[`${cmdName}_${field}`] : '0';
@@ -2199,12 +2200,15 @@
         if (field === 'cooldown' && numVal > 0) badges.push(`<span class="cmd-badge">CD: ${numVal}ms</span>`);
         if (field === 'max_limit' && numVal > 0) badges.push(`<span class="cmd-badge">Max: ${numVal.toLocaleString()}</span>`);
         if (field === 'max_combo' && numVal > 0) badges.push(`<span class="cmd-badge">Combo: ${numVal}</span>`);
+        if (field === 'max_timeout' && numVal > 0) badges.push(`<span class="cmd-badge">Max Timeout: ${numVal}s</span>`);
 
         const fieldLabel = field === 'max_limit'
           ? 'Max Limit (0 = unlimited) <span class="tooltip-icon" data-tooltip="Maximum points allowed per ' + cmdName + '. Set to 0 for no limit.">ⓘ</span>'
           : field === 'max_combo'
             ? 'Max Combo (0 = unlimited) <span class="tooltip-icon" data-tooltip="Maximum number of sounds allowed in a single ' + cmdName + ' combo. Set to 0 for no limit.">ⓘ</span>'
-            : `${field.charAt(0).toUpperCase() + field.slice(1)}${(field === 'duration' || field === 'cooldown') ? ' (ms)' : ''}`;
+            : field === 'max_timeout'
+              ? 'Max Timeout (s, 0 = unlimited) <span class="tooltip-icon" data-tooltip="Maximum total timeout duration in seconds for ' + cmdName + '. Exceeding values are clamped to this limit. Set to 0 for no limit.">ⓘ</span>'
+              : `${field.charAt(0).toUpperCase() + field.slice(1)}${(field === 'duration' || field === 'cooldown') ? ' (ms)' : ''}`;
         fieldsHtml += `
           <div class="form-group">
             <label>${fieldLabel}</label>
