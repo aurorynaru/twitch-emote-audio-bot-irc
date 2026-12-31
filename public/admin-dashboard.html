@@ -829,6 +829,7 @@
         <div class="nav-group-label">Moderation</div>
         <div class="nav-group-items">
           <button class="tab-btn" data-target="tab-submissions">User Submissions</button>
+          <button class="tab-btn" data-target="tab-feedback">Feedback</button>
           <button class="tab-btn" data-target="tab-manage-data">Manage Data</button>
           <button class="tab-btn" data-target="tab-audit">Audit Logs</button>
         </div>
@@ -1468,6 +1469,39 @@
       </div>
     </div>
 
+
+    <div id="tab-feedback" class="tab-pane">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 10px;">
+        <div>
+          <h2 style="margin: 0;">User Feedback</h2>
+          <p style="color: #adadb8; margin: 4px 0 0 0; font-size: 13.5px;">Review public feedback posts, update statuses, and add admin notes. Real Twitch usernames are always visible here.</p>
+        </div>
+        <button class="save-btn" onclick="fetchAdminFeedback()" style="padding: 6px 14px; font-size: 14px;">↻ Refresh</button>
+      </div>
+
+      <div class="cmd-toolbar" style="margin-top: 16px; margin-bottom: 16px;">
+        <input type="text" id="feedbackAdminSearch" class="cmd-search-input" placeholder="Search title, message, or username..." oninput="renderAdminFeedback()">
+        <div class="cmd-filter-pills" id="feedbackStatusPills">
+          <button type="button" class="cmd-pill active" data-status="all" onclick="setAdminFeedbackStatusFilter('all', this)">All</button>
+          <button type="button" class="cmd-pill" data-status="open" onclick="setAdminFeedbackStatusFilter('open', this)">Open</button>
+          <button type="button" class="cmd-pill" data-status="reviewed" onclick="setAdminFeedbackStatusFilter('reviewed', this)">Reviewed</button>
+          <button type="button" class="cmd-pill" data-status="planned" onclick="setAdminFeedbackStatusFilter('planned', this)">Planned</button>
+          <button type="button" class="cmd-pill" data-status="resolved" onclick="setAdminFeedbackStatusFilter('resolved', this)">Resolved</button>
+          <button type="button" class="cmd-pill" data-status="dismissed" onclick="setAdminFeedbackStatusFilter('dismissed', this)">Dismissed</button>
+        </div>
+        <select id="feedbackAdminCatFilter" onchange="renderAdminFeedback()" style="background: #141418; color: #efeff1; border: 1px solid #3a3a44; border-radius: 6px; padding: 7px 10px; font-size: 13px;">
+          <option value="all">All Categories</option>
+          <option value="feature">Feature</option>
+          <option value="bug">Bug</option>
+          <option value="balance">Balance</option>
+          <option value="general">General</option>
+        </select>
+      </div>
+
+      <div id="feedbackAdminList" style="display: flex; flex-direction: column; gap: 12px;">
+        <div class="card" style="color: #adadb8; text-align: center; padding: 24px;">Loading feedback...</div>
+      </div>
+    </div>
 
     <div id="tab-submissions" class="tab-pane">
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px;">
@@ -3748,14 +3782,150 @@
     }
   }
 
-  // Hook into tab click to load submissions automatically
+  // Hook into tab click to load submissions and feedback automatically
   document.querySelectorAll('.tab-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       if (btn.dataset.target === 'tab-submissions') {
         fetchSubmissions();
       }
+      if (btn.dataset.target === 'tab-feedback') {
+        fetchAdminFeedback();
+      }
     });
   });
+
+  let adminFeedbackItems = [];
+  let adminFeedbackStatusFilter = 'all';
+
+  function escapeFeedbackHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function setAdminFeedbackStatusFilter(status, btnEl) {
+    adminFeedbackStatusFilter = status;
+    document.querySelectorAll('#feedbackStatusPills .cmd-pill').forEach(p => p.classList.remove('active'));
+    if (btnEl) btnEl.classList.add('active');
+    renderAdminFeedback();
+  }
+
+  async function fetchAdminFeedback() {
+    const container = document.getElementById('feedbackAdminList');
+    if (container) container.innerHTML = '<div class="card" style="color: #adadb8; text-align: center; padding: 24px;">Loading feedback...</div>';
+    try {
+      const res = await fetch('/api/admin/feedback');
+      const data = await res.json();
+      if (data.success) {
+        adminFeedbackItems = data.items || [];
+        renderAdminFeedback();
+      } else if (container) {
+        container.innerHTML = `<div class="card" style="color: #ef4444; padding: 20px;">${escapeFeedbackHtml(data.error || 'Failed to load feedback')}</div>`;
+      }
+    } catch (err) {
+      if (container) {
+        container.innerHTML = `<div class="card" style="color: #ef4444; padding: 20px;">Error loading feedback: ${escapeFeedbackHtml(err.message)}</div>`;
+      }
+    }
+  }
+
+  function renderAdminFeedback() {
+    const container = document.getElementById('feedbackAdminList');
+    if (!container) return;
+    const q = (document.getElementById('feedbackAdminSearch')?.value || '').trim().toLowerCase();
+    const cat = document.getElementById('feedbackAdminCatFilter')?.value || 'all';
+
+    const filtered = adminFeedbackItems.filter(item => {
+      if (adminFeedbackStatusFilter !== 'all' && item.status !== adminFeedbackStatusFilter) return false;
+      if (cat !== 'all' && item.category !== cat) return false;
+      if (q) {
+        const hay = `${item.title || ''} ${item.message || ''} ${item.username || ''} ${item.admin_note || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      container.innerHTML = '<div class="card" style="color: #adadb8; text-align: center; padding: 24px;">No feedback entries match your filters.</div>';
+      return;
+    }
+
+    container.innerHTML = filtered.map(item => {
+      const anonBadge = item.is_anonymous
+        ? '<span class="cmd-badge" style="background: rgba(251, 191, 36, 0.16); color: #fbbf24; border-color: rgba(251, 191, 36, 0.4);">Posted Anonymously</span>'
+        : '';
+      const statusOptions = ['open', 'reviewed', 'planned', 'resolved', 'dismissed']
+        .map(s => `<option value="${s}" ${item.status === s ? 'selected' : ''}>${s.charAt(0).toUpperCase() + s.slice(1)}</option>`)
+        .join('');
+      return `
+        <div class="card" style="padding: 16px 18px; margin: 0;">
+          <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 10px;">
+            <div>
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px;">
+                <strong style="font-size: 15px; color: #efeff1;">#${item.id} ${escapeFeedbackHtml(item.title)}</strong>
+                <span class="cmd-badge">${escapeFeedbackHtml(item.category)}</span>
+                <span class="cmd-badge" style="color: #bf94ff;">▲ ${item.upvotes || 0}</span>
+                <span class="cmd-badge" style="color: #f87171;">▼ ${item.downvotes || 0}</span>
+                ${anonBadge}
+              </div>
+              <div style="font-size: 12.5px; color: #adadb8;">
+                By <strong style="color: #efeff1;">${escapeFeedbackHtml(item.username)}</strong> · ${escapeFeedbackHtml(item.created_at || '')}
+              </div>
+            </div>
+            <div style="display: flex; gap: 8px; align-items: center;">
+              <select id="fb-status-${item.id}" style="background: #141418; color: #efeff1; border: 1px solid #3a3a44; border-radius: 6px; padding: 6px 10px; font-size: 13px;">
+                ${statusOptions}
+              </select>
+              <button class="save-btn" style="padding: 6px 12px; font-size: 13px;" onclick="saveAdminFeedback(${item.id})">Save</button>
+              <button class="delete-btn" style="padding: 6px 12px; font-size: 13px;" onclick="deleteAdminFeedback(${item.id})">Delete</button>
+            </div>
+          </div>
+          <div style="background: #141418; border: 1px solid #2b2b33; border-radius: 8px; padding: 10px 12px; font-size: 13.5px; color: #e4e4e7; white-space: pre-wrap; margin-bottom: 10px;">${escapeFeedbackHtml(item.message)}</div>
+          <div>
+            <label style="display: block; font-size: 12px; color: #adadb8; margin-bottom: 4px;">Admin Note (shown publicly on the board if filled)</label>
+            <textarea id="fb-note-${item.id}" rows="2" placeholder="Optional public response or status note..." style="width: 100%; box-sizing: border-box; background: #141418; color: #efeff1; border: 1px solid #3a3a44; border-radius: 6px; padding: 8px 10px; font-size: 13px; resize: vertical;">${escapeFeedbackHtml(item.admin_note || '')}</textarea>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  async function saveAdminFeedback(id) {
+    const status = document.getElementById(`fb-status-${id}`)?.value;
+    const admin_note = document.getElementById(`fb-note-${id}`)?.value || '';
+    try {
+      const res = await fetch(`/api/admin/feedback/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status, admin_note })
+      });
+      const data = await res.json();
+      if (data.success) {
+        fetchAdminFeedback();
+      } else {
+        alert(data.error || 'Failed to save feedback');
+      }
+    } catch (err) {
+      alert('Error saving feedback: ' + err.message);
+    }
+  }
+
+  async function deleteAdminFeedback(id) {
+    if (!confirm(`Delete feedback #${id}?`)) return;
+    try {
+      const res = await fetch(`/api/admin/feedback/${id}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (data.success) {
+        fetchAdminFeedback();
+      } else {
+        alert(data.error || 'Failed to delete feedback');
+      }
+    } catch (err) {
+      alert('Error deleting feedback: ' + err.message);
+    }
+  }
 
   function showManageSubTab(tab) {
     document.getElementById('btn-manage-playsounds').classList.remove('active');

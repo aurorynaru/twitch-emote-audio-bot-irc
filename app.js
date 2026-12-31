@@ -999,6 +999,35 @@ async function initDb(runtime = getChannelRuntime()) {
     )
   `);
 
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS user_feedback (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL,
+      is_anonymous INTEGER NOT NULL DEFAULT 0,
+      category TEXT NOT NULL DEFAULT 'general',
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open',
+      admin_note TEXT DEFAULT '',
+      reviewer TEXT DEFAULT '',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS user_feedback_votes (
+      feedback_id INTEGER NOT NULL,
+      username TEXT NOT NULL,
+      vote INTEGER NOT NULL DEFAULT 1,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (feedback_id, username)
+    )
+  `);
+  try {
+    await db.exec(`ALTER TABLE user_feedback_votes ADD COLUMN vote INTEGER NOT NULL DEFAULT 1`);
+  } catch (e) {}
+
   await db
     .exec(
       `

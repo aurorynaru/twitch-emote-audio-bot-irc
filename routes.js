@@ -511,6 +511,383 @@ export function setupRoutes(app, {
     }
   });
 
+  const FEEDBACK_CATEGORIES = new Set(['bug', 'feature', 'balance', 'general']);
+  const FEEDBACK_STATUSES = new Set(['open', 'reviewed', 'planned', 'resolved', 'dismissed']);
+  const feedbackRateLimits = new Map();
+  const twitchTokenCache = new Map();
+
+  async function resolveTwitchLoginFromToken(token) {
+    if (!token) return null;
+    const clean = String(token).trim();
+    if (!clean) return null;
+    const now = Date.now();
+    const cached = twitchTokenCache.get(clean);
+    if (cached && cached.expiresAt > now) {
+      return cached.login;
+    }
+    try {
+      const authRes = await fetch('https://id.twitch.tv/oauth2/validate', {
+        headers: { 'Authorization': `OAuth ${clean}` }
+      });
+      if (!authRes.ok) return null;
+      const authData = await authRes.json();
+      if (!authData || !authData.login) return null;
+      const login = String(authData.login).toLowerCase();
+      if (twitchTokenCache.size > 500) {
+        twitchTokenCache.clear();
+      }
+      twitchTokenCache.set(clean, { login, expiresAt: now + 60_000 });
+      return login;
+    } catch {
+      return null;
+    }
+  }
+
+  async function ensureFeedbackTables(db) {
+    await db.exec(`
+      CREATE TABLE IF NOT EXISTS user_feedback (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT NOT NULL,
+        is_anonymous INTEGER NOT NULL DEFAULT 0,
+        category TEXT NOT NULL DEFAULT 'general',
+        title TEXT NOT NULL,
+        message TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open',
+        admin_note TEXT DEFAULT '',
+        reviewer TEXT DEFAULT '',
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+    await db.exec(`
+      CREATE TABLE IF NOT EXISTS user_feedback_votes (
+        feedback_id INTEGER NOT NULL,
+        username TEXT NOT NULL,
+        vote INTEGER NOT NULL DEFAULT 1,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (feedback_id, username)
+      )
+    `);
+    try {
+      await db.exec(`ALTER TABLE user_feedback_votes ADD COLUMN vote INTEGER NOT NULL DEFAULT 1`);
+    } catch {}
+  }
+
+  app.get('/api/feedback', async (req, res) => {
+    try {
+      const db = getDb();
+      await ensureFeedbackTables(db);
+      const authHeader = req.headers['authorization'] || '';
+      const headerToken = authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : (req.headers['x-twitch-token'] ? String(req.headers['x-twitch-token']).trim() : '');
+      const viewerLogin = headerToken ? await resolveTwitchLoginFromToken(headerToken) : null;
+
+      const rows = await db.all(`
+        SELECT
+          f.id,
+          f.username,
+          f.is_anonymous,
+          f.category,
+          f.title,
+          f.message,
+          f.status,
+          f.admin_note,
+          f.created_at,
+          f.updated_at,
+          COALESCE(SUM(v.vote), 0) AS score,
+          COALESCE(SUM(CASE WHEN v.vote = 1 THEN 1 ELSE 0 END), 0) AS upvotes,
+          COALESCE(SUM(CASE WHEN v.vote = -1 THEN 1 ELSE 0 END), 0) AS downvotes
+        FROM user_feedback f
+        LEFT JOIN user_feedback_votes v ON v.feedback_id = f.id
+        GROUP BY f.id
+        ORDER BY score DESC, f.created_at DESC
+      `);
+
+      const userVotesMap = new Map();
+      if (viewerLogin) {
+        const votes = await db.all(
+          'SELECT feedback_id, vote FROM user_feedback_votes WHERE username = ?',
+          [viewerLogin]
+        );
+        for (const v of votes) {
+          userVotesMap.set(v.feedback_id, Number(v.vote) === -1 ? -1 : 1);
+        }
+      }
+
+      const items = rows.map(row => {
+        const isAnon = Number(row.is_anonymous) === 1;
+        const userVote = userVotesMap.get(row.id) || 0;
+        return {
+          id: row.id,
+          author: isAnon ? 'Anonymous' : row.username,
+          is_anonymous: isAnon,
+          is_own: viewerLogin ? String(row.username || '').toLowerCase() === viewerLogin : false,
+          category: row.category || 'general',
+          title: row.title,
+          message: row.message,
+          status: row.status || 'open',
+          admin_note: row.admin_note || '',
+          score: Number(row.score) || 0,
+          upvotes: Number(row.upvotes) || 0,
+          downvotes: Number(row.downvotes) || 0,
+          user_vote: userVote,
+          has_voted: userVote === 1,
+          created_at: row.created_at,
+          updated_at: row.updated_at,
+        };
+      });
+
+      res.json({ success: true, items });
+    } catch (e) {
+      console.error('Error in GET /api/feedback:', e);
+      res.status(500).json({ success: false, error: 'Failed to load feedback' });
+    }
+  });
+
+  app.post('/api/feedback', express.json(), async (req, res) => {
+    try {
+      const { token, category, title, message, is_anonymous } = req.body || {};
+      const login = await resolveTwitchLoginFromToken(token);
+      if (!login) {
+        return res.status(401).json({ success: false, error: 'Please log in with Twitch to submit feedback.' });
+      }
+
+      const cleanCat = String(category || 'general').trim().toLowerCase();
+      if (!FEEDBACK_CATEGORIES.has(cleanCat)) {
+        return res.status(400).json({ success: false, error: 'Invalid category.' });
+      }
+
+      const cleanTitle = String(title || '').trim();
+      const cleanMessage = String(message || '').trim();
+      if (!cleanTitle || cleanTitle.length > 120) {
+        return res.status(400).json({ success: false, error: 'Title must be between 1 and 120 characters.' });
+      }
+      if (!cleanMessage || cleanMessage.length > 1500) {
+        return res.status(400).json({ success: false, error: 'Details must be between 1 and 1500 characters.' });
+      }
+
+      const matcher = getMatcher(globalConfig);
+      if (matcher && (matcher.hasMatch(cleanTitle) || matcher.hasMatch(cleanMessage))) {
+        return res.status(400).json({ success: false, error: 'Feedback contains banned or inappropriate words.' });
+      }
+
+      const now = Date.now();
+      const history = (feedbackRateLimits.get(login) || []).filter(ts => now - ts < 3600_000);
+      if (history.length > 0 && now - history[history.length - 1] < 60_000) {
+        return res.status(429).json({ success: false, error: 'Please wait a minute before submitting another feedback post.' });
+      }
+      if (history.length >= 5) {
+        return res.status(429).json({ success: false, error: 'Hourly feedback limit reached (5 per hour).' });
+      }
+
+      const db = getDb();
+      await ensureFeedbackTables(db);
+      const isAnonInt = is_anonymous ? 1 : 0;
+      const result = await db.run(
+        'INSERT INTO user_feedback (username, is_anonymous, category, title, message, status) VALUES (?, ?, ?, ?, ?, ?)',
+        [login, isAnonInt, cleanCat, cleanTitle, cleanMessage, 'open']
+      );
+      const insertedId = result.lastID;
+      await db.run(
+        'INSERT OR IGNORE INTO user_feedback_votes (feedback_id, username, vote) VALUES (?, ?, 1)',
+        [insertedId, login]
+      );
+
+      history.push(now);
+      feedbackRateLimits.set(login, history);
+
+      res.json({
+        success: true,
+        item: {
+          id: insertedId,
+          author: isAnonInt ? 'Anonymous' : login,
+          is_anonymous: Boolean(isAnonInt),
+          is_own: true,
+          category: cleanCat,
+          title: cleanTitle,
+          message: cleanMessage,
+          status: 'open',
+          admin_note: '',
+          score: 1,
+          upvotes: 1,
+          downvotes: 0,
+          user_vote: 1,
+          has_voted: true,
+          created_at: new Date().toISOString(),
+        }
+      });
+    } catch (e) {
+      console.error('Error in POST /api/feedback:', e);
+      res.status(500).json({ success: false, error: 'Failed to submit feedback.' });
+    }
+  });
+
+  app.post('/api/feedback/:id/vote', express.json(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id, 10);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ success: false, error: 'Invalid feedback ID.' });
+      }
+      const { token, vote } = req.body || {};
+      const desiredVote = Number(vote) === -1 ? -1 : 1;
+      const login = await resolveTwitchLoginFromToken(token);
+      if (!login) {
+        return res.status(401).json({ success: false, error: 'Please log in with Twitch to vote.' });
+      }
+
+      const db = getDb();
+      await ensureFeedbackTables(db);
+      const exists = await db.get('SELECT id FROM user_feedback WHERE id = ?', [id]);
+      if (!exists) {
+        return res.status(404).json({ success: false, error: 'Feedback not found.' });
+      }
+
+      const existingVote = await db.get(
+        'SELECT vote FROM user_feedback_votes WHERE feedback_id = ? AND username = ?',
+        [id, login]
+      );
+      let nextUserVote = 0;
+      if (existingVote && Number(existingVote.vote) === desiredVote) {
+        await db.run(
+          'DELETE FROM user_feedback_votes WHERE feedback_id = ? AND username = ?',
+          [id, login]
+        );
+        nextUserVote = 0;
+      } else if (existingVote) {
+        await db.run(
+          'UPDATE user_feedback_votes SET vote = ? WHERE feedback_id = ? AND username = ?',
+          [desiredVote, id, login]
+        );
+        nextUserVote = desiredVote;
+      } else {
+        await db.run(
+          'INSERT INTO user_feedback_votes (feedback_id, username, vote) VALUES (?, ?, ?)',
+          [id, login, desiredVote]
+        );
+        nextUserVote = desiredVote;
+      }
+
+      const countRow = await db.get(
+        `SELECT
+          COALESCE(SUM(vote), 0) AS score,
+          COALESCE(SUM(CASE WHEN vote = 1 THEN 1 ELSE 0 END), 0) AS upvotes,
+          COALESCE(SUM(CASE WHEN vote = -1 THEN 1 ELSE 0 END), 0) AS downvotes
+        FROM user_feedback_votes WHERE feedback_id = ?`,
+        [id]
+      );
+      res.json({
+        success: true,
+        id,
+        score: Number(countRow?.score) || 0,
+        upvotes: Number(countRow?.upvotes) || 0,
+        downvotes: Number(countRow?.downvotes) || 0,
+        user_vote: nextUserVote,
+        has_voted: nextUserVote === 1,
+      });
+    } catch (e) {
+      console.error('Error in POST /api/feedback/:id/vote:', e);
+      res.status(500).json({ success: false, error: 'Failed to update vote.' });
+    }
+  });
+
+  app.get('/api/admin/feedback', adminAuth, async (req, res) => {
+    try {
+      const db = getDb();
+      await ensureFeedbackTables(db);
+      const rows = await db.all(`
+        SELECT
+          f.*,
+          COALESCE(SUM(v.vote), 0) AS score,
+          COALESCE(SUM(CASE WHEN v.vote = 1 THEN 1 ELSE 0 END), 0) AS upvotes,
+          COALESCE(SUM(CASE WHEN v.vote = -1 THEN 1 ELSE 0 END), 0) AS downvotes
+        FROM user_feedback f
+        LEFT JOIN user_feedback_votes v ON v.feedback_id = f.id
+        GROUP BY f.id
+        ORDER BY f.created_at DESC
+      `);
+      res.json({
+        success: true,
+        items: rows.map(r => ({
+          ...r,
+          is_anonymous: Number(r.is_anonymous) === 1,
+          score: Number(r.score) || 0,
+          upvotes: Number(r.upvotes) || 0,
+          downvotes: Number(r.downvotes) || 0,
+        }))
+      });
+    } catch (e) {
+      console.error('Error in GET /api/admin/feedback:', e);
+      res.status(500).json({ success: false, error: e.message });
+    }
+  });
+
+  app.patch('/api/admin/feedback/:id', adminAuth, requirePermission('submissions'), express.json(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id, 10);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ success: false, error: 'Invalid feedback ID' });
+      }
+      const db = getDb();
+      await ensureFeedbackTables(db);
+      const existing = await db.get('SELECT * FROM user_feedback WHERE id = ?', [id]);
+      if (!existing) {
+        return res.status(404).json({ success: false, error: 'Feedback not found' });
+      }
+
+      const nextStatus = req.body.status !== undefined ? String(req.body.status).trim().toLowerCase() : existing.status;
+      if (!FEEDBACK_STATUSES.has(nextStatus)) {
+        return res.status(400).json({ success: false, error: 'Invalid status' });
+      }
+      const nextNote = req.body.admin_note !== undefined ? String(req.body.admin_note).trim().slice(0, 1000) : (existing.admin_note || '');
+      const reviewer = req.adminUser ? req.adminUser.username : 'Admin';
+
+      await db.run(
+        'UPDATE user_feedback SET status = ?, admin_note = ?, reviewer = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+        [nextStatus, nextNote, reviewer, id]
+      );
+      await logAudit(
+        reviewer,
+        'UPDATE_FEEDBACK',
+        `feedback #${id}`,
+        `${existing.status}`,
+        `${nextStatus}${nextNote ? ` (note: ${nextNote.slice(0, 80)})` : ''}`
+      );
+      res.json({ success: true });
+    } catch (e) {
+      console.error('Error in PATCH /api/admin/feedback/:id:', e);
+      res.status(500).json({ success: false, error: e.message });
+    }
+  });
+
+  app.delete('/api/admin/feedback/:id', adminAuth, requirePermission('submissions'), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id, 10);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ success: false, error: 'Invalid feedback ID' });
+      }
+      const db = getDb();
+      await ensureFeedbackTables(db);
+      const existing = await db.get('SELECT * FROM user_feedback WHERE id = ?', [id]);
+      if (!existing) {
+        return res.status(404).json({ success: false, error: 'Feedback not found' });
+      }
+      await db.run('DELETE FROM user_feedback_votes WHERE feedback_id = ?', [id]);
+      await db.run('DELETE FROM user_feedback WHERE id = ?', [id]);
+      await logAudit(
+        req.adminUser ? req.adminUser.username : 'Admin',
+        'DELETE_FEEDBACK',
+        `feedback #${id}`,
+        existing.title,
+        'deleted'
+      );
+      res.json({ success: true });
+    } catch (e) {
+      console.error('Error in DELETE /api/admin/feedback/:id:', e);
+      res.status(500).json({ success: false, error: e.message });
+    }
+  });
+
   app.get('/api/admin/submissions', adminAuth, async (req, res) => {
     try {
       const db = getDb();
