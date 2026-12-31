@@ -416,6 +416,7 @@ const builtInAliases = {
   "!givepts": "!givepoints",
   "!startbet": "!betstart",
   "!stopbet": "!betstop",
+  "!closebet": "!betstop",
   "!checkbet": "!betstatus",
   "!statusbet": "!betstatus",
   "!editpoint": "!editpoints",
@@ -5040,11 +5041,7 @@ async function start() {
           10,
         );
         if (maxDuelLimit > 0 && betAmount > maxDuelLimit) {
-          await sendChatMessage(
-            `${chatterName} maximum duel limit is ${maxDuelLimit.toLocaleString("en-US")} points!`,
-            chatterName,
-          );
-          return false;
+          betAmount = maxDuelLimit;
         }
 
         const knifeMod = await db.get(
@@ -5521,12 +5518,7 @@ async function start() {
           10,
         );
         if (maxGambleLimit > 0 && betAmount > maxGambleLimit) {
-          await sendWhisper(
-            chatterName,
-            `Maximum gamble limit is ${maxGambleLimit.toLocaleString("en-US")} points!`,
-            true,
-          );
-          return false;
+          betAmount = maxGambleLimit;
         }
 
         let isWin = Math.random() < 0.5;
@@ -6740,11 +6732,13 @@ async function start() {
           10,
         );
         if (maxBetLimit > 0 && betAmount > maxBetLimit) {
-          await sendChatMessage(
-            `${chatterName} maximum bet limit is ${maxBetLimit.toLocaleString("en-US")} points!`,
-            chatterName,
-          );
-          return false;
+          betAmount = maxBetLimit;
+          if (
+            previousBet?.choice === choice &&
+            previousBet.amount === betAmount
+          ) {
+            return false;
+          }
         }
 
         await db.run(
