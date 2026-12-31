@@ -1174,6 +1174,16 @@ async function initDb(runtime = getChannelRuntime()) {
     // Refresh items config after migration
     if (loadItemsConfig) await loadItemsConfig();
 
+    // Fix any negative global_point_drain items (e.g. Neo TROLL -2000 would add points to all users)
+    const fixedDrains = await db.run(
+      "UPDATE items SET effectValue = ABS(effectValue) WHERE effectType = 'global_point_drain' AND effectValue < 0",
+    );
+    if (fixedDrains && fixedDrains.changes > 0) {
+      console.log(
+        `* Fixed ${fixedDrains.changes} negative global_point_drain item(s).`,
+      );
+    }
+
     // Remove orphaned duel_win_boost active effects (e.g. from deleted london passport)
     const removedDuelBoosts = await db.run(
       "DELETE FROM active_effects WHERE effect_type = 'duel_win_boost' AND NOT EXISTS (SELECT 1 FROM items WHERE effectType = 'duel_win_boost')",
@@ -3553,14 +3563,28 @@ async function start() {
               }
             }
           } else if (effectType === "global_point_drain") {
-            const drainAmount = itemConfig.effectValue * amountToUse;
-            await db.run(
-              "UPDATE users SET points = MAX(0, points - ?) WHERE username != ?",
-              [drainAmount, chatterName],
-            );
-            chatMsgs.push(
-              `⚠️ ${chatterName} used ${amountToUse}x ${itemName}! Global drain of ${drainAmount} pts! monkaS`,
-            );
+            const safeVal = Math.abs(Number(itemConfig.effectValue) || 0);
+            if (safeVal > 0) {
+              if (itemConfig.isPercentage) {
+                const drainPct = Math.min(0.25, safeVal * amountToUse);
+                await db.run(
+                  "UPDATE users SET points = MAX(0, CAST(points * (1 - ?) AS INTEGER)) WHERE username != ?",
+                  [drainPct, chatterName],
+                );
+                chatMsgs.push(
+                  `⚠️ ${chatterName} used ${amountToUse}x ${itemName}! Global drain of ${Math.round(drainPct * 100)}% pts! monkaS`,
+                );
+              } else {
+                const drainAmount = Math.floor(safeVal * amountToUse);
+                await db.run(
+                  "UPDATE users SET points = MAX(0, points - ?) WHERE username != ?",
+                  [drainAmount, chatterName],
+                );
+                chatMsgs.push(
+                  `⚠️ ${chatterName} used ${amountToUse}x ${itemName}! Global drain of ${drainAmount} pts! monkaS`,
+                );
+              }
+            }
           } else if (
             effectType === "global_point_boost" ||
             effectType === "personal_point_boost" ||
@@ -3727,14 +3751,20 @@ async function start() {
                   );
                 } else if (remainingAttacks > 0) {
                   const undefendedAttacks = remainingAttacks - defendedAttacks;
+                  const safeBase = Math.abs(Number(baseValue) || 0);
                   let totalCalcAmount = 0;
                   if (itemConfig.isPercentage) {
-                    const perAttack = targetRow.points * baseValue;
+                    const perAttack = targetRow.points * safeBase;
                     totalCalcAmount =
                       defendedAttacks * perAttack * defenseMultiplier +
                       undefendedAttacks * perAttack;
+                    // Cap single-command percentage steal to 25% of target's points
+                    totalCalcAmount = Math.min(
+                      totalCalcAmount,
+                      targetRow.points * 0.25,
+                    );
                   } else {
-                    const perAttack = baseValue;
+                    const perAttack = safeBase;
                     totalCalcAmount =
                       defendedAttacks * perAttack * defenseMultiplier +
                       undefendedAttacks * perAttack;
@@ -3836,14 +3866,20 @@ async function start() {
                   );
                 } else if (remainingAttacks > 0) {
                   const undefendedAttacks = remainingAttacks - defendedAttacks;
+                  const safeBase = Math.abs(Number(baseValue) || 0);
                   let totalCalcAmount = 0;
                   if (itemConfig.isPercentage) {
-                    const perAttack = targetRow.points * baseValue;
+                    const perAttack = targetRow.points * safeBase;
                     totalCalcAmount =
                       defendedAttacks * perAttack * defenseMultiplier +
                       undefendedAttacks * perAttack;
+                    // Cap single-command percentage destroy to 25% of target's points
+                    totalCalcAmount = Math.min(
+                      totalCalcAmount,
+                      targetRow.points * 0.25,
+                    );
                   } else {
-                    const perAttack = baseValue;
+                    const perAttack = safeBase;
                     totalCalcAmount =
                       defendedAttacks * perAttack * defenseMultiplier +
                       undefendedAttacks * perAttack;
@@ -6128,7 +6164,11 @@ async function start() {
               : "15",
           );
         }
-        const finalTimeMinutes = baseTimeMinutes * multiplier;
+        const clampedMultiplier = Math.max(0.15, multiplier);
+        const finalTimeMinutes = Math.max(
+          1,
+          baseTimeMinutes * clampedMultiplier,
+        );
         const finalTimeMs = Math.floor(finalTimeMinutes * 60 * 1000);
 
         const catchTime = Date.now() + finalTimeMs;
