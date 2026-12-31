@@ -100,6 +100,7 @@ export function setupRoutes(app, {
   getSoundsDir,
   adjustRecentChannelUserPoints,
   getUserCommandLogs,
+  getTwitchUserAvatar,
   commandLogsDbPath,
   checkpointCommandLogsDb,
   getLevelCapStatus,
@@ -1532,6 +1533,24 @@ export function setupRoutes(app, {
       res.json({ success: true, inventory, activeEffects, userModifiers, pendingFish, spamProtectedUsers });
     } catch (error) {
       res.status(500).json({ success: false, error: error.message });
+    }
+  });
+
+  app.get('/api/dashboard/user-avatar/:username', async (req, res) => {
+    try {
+      const username = String(req.params.username || '').trim().toLowerCase();
+      if (!username || !/^[a-z0-9_]{1,30}$/.test(username)) {
+        return res.status(400).json({ success: false, error: 'Invalid username' });
+      }
+      if (!getTwitchUserAvatar) {
+        return res.json({ success: true, username, avatarUrl: null });
+      }
+      const avatarUrl = await getTwitchUserAvatar(username);
+      res.set('Cache-Control', 'public, max-age=3600');
+      res.json({ success: true, username, avatarUrl: avatarUrl || null });
+    } catch (err) {
+      console.error('Error in /api/dashboard/user-avatar:', err);
+      res.status(500).json({ success: false, error: 'Failed to load user avatar' });
     }
   });
 

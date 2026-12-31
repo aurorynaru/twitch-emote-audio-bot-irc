@@ -1446,6 +1446,65 @@ async function resetEconomyDatabase() {
   globalConfig["level_cap_milestones"] = "0";
 }
 
+const twitchAvatarCache = new Map();
+const TWITCH_AVATAR_HIT_TTL_MS = 6 * 60 * 60 * 1000;
+const TWITCH_AVATAR_MISS_TTL_MS = 30 * 60 * 1000;
+const TWITCH_AVATAR_MAX_ENTRIES = 2000;
+
+async function getTwitchUserAvatar(username) {
+  const clean = String(username || "").trim().toLowerCase();
+  if (!clean || !/^[a-z0-9_]{1,30}$/.test(clean)) return null;
+
+  const now = Date.now();
+  const cached = twitchAvatarCache.get(clean);
+  if (cached && cached.expiresAt > now) {
+    return cached.url;
+  }
+
+  try {
+    if (!USER_ACCESS_TOKEN) {
+      USER_ACCESS_TOKEN = await getValidAccessToken();
+    }
+    if (!USER_ACCESS_TOKEN || !CLIENT_ID) return null;
+
+    const url = `https://api.twitch.tv/helix/users?login=${encodeURIComponent(clean)}`;
+    let res = await fetch(url, {
+      headers: {
+        Authorization: `Bearer ${USER_ACCESS_TOKEN}`,
+        "Client-Id": CLIENT_ID,
+      },
+    });
+    if (res.status === 401) {
+      USER_ACCESS_TOKEN = await getValidAccessToken();
+      res = await fetch(url, {
+        headers: {
+          Authorization: `Bearer ${USER_ACCESS_TOKEN}`,
+          "Client-Id": CLIENT_ID,
+        },
+      });
+    }
+    if (!res.ok) return null;
+    const data = await res.json();
+    const avatarUrl =
+      data && Array.isArray(data.data) && data.data[0]?.profile_image_url
+        ? data.data[0].profile_image_url
+        : null;
+
+    if (twitchAvatarCache.size >= TWITCH_AVATAR_MAX_ENTRIES) {
+      const oldestKey = twitchAvatarCache.keys().next().value;
+      if (oldestKey !== undefined) twitchAvatarCache.delete(oldestKey);
+    }
+    twitchAvatarCache.set(clean, {
+      url: avatarUrl,
+      expiresAt: now + (avatarUrl ? TWITCH_AVATAR_HIT_TTL_MS : TWITCH_AVATAR_MISS_TTL_MS),
+    });
+    return avatarUrl;
+  } catch (err) {
+    console.error("Error fetching Twitch user avatar:", err.message || err);
+    return null;
+  }
+}
+
 setupRoutes(app, {
   getDb: () => db,
   globalConfig,
@@ -1465,6 +1524,7 @@ setupRoutes(app, {
   getSoundsDir,
   adjustRecentChannelUserPoints,
   getUserCommandLogs,
+  getTwitchUserAvatar,
   commandLogsDbPath: COMMAND_LOGS_DB_PATH,
   checkpointCommandLogsDb,
   getLevelCapStatus: async () =>
