@@ -738,6 +738,41 @@
       border-color: rgba(239, 68, 68, 0.4);
       color: #fca5a5;
     }
+    .fb-points-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+      font-size: 13px;
+      color: #adadb8;
+    }
+    .fb-points-row button,
+    .fb-points-row input {
+      height: 32px;
+      box-sizing: border-box;
+      background: #141418;
+      color: #efeff1;
+      border: 1px solid #3a3a44;
+      border-radius: 6px;
+      padding: 0 12px;
+      font-size: 13px;
+    }
+    .fb-points-row button {
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .fb-points-row button:hover:not(:disabled) {
+      border-color: #bf94ff;
+    }
+    .fb-points-row button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    .fb-points-row input {
+      width: 160px;
+      margin: 0;
+    }
     .cmd-badge.accent {
       background: rgba(191, 148, 255, 0.15);
       border-color: rgba(191, 148, 255, 0.4);
@@ -3933,6 +3968,8 @@
 
   let adminFeedbackItems = [];
   let adminFeedbackStatusFilter = 'all';
+  const FEEDBACK_POINT_PRESETS = [500, 1000, 2000, 5000];
+  const feedbackPointsLabel = (item) => `${(item.points_awarded || 0).toLocaleString()} pts given`;
 
   function escapeFeedbackHtml(str) {
     return String(str || '')
@@ -4006,6 +4043,7 @@
                 <span class="cmd-badge" style="color: #bf94ff;">▲ ${item.upvotes || 0}</span>
                 <span class="cmd-badge" style="color: #f87171;">▼ ${item.downvotes || 0}</span>
                 ${anonBadge}
+                <span id="fb-points-${item.id}" class="cmd-badge accent" ${item.points_awarded ? '' : 'hidden'}>${feedbackPointsLabel(item)}</span>
               </div>
               <div style="font-size: 12.5px; color: #adadb8;">
                 By <strong style="color: #efeff1;">${escapeFeedbackHtml(item.username)}</strong> · ${escapeFeedbackHtml(item.created_at || '')}
@@ -4024,9 +4062,56 @@
             <label style="display: block; font-size: 12px; color: #adadb8; margin-bottom: 4px;">Admin Note (shown publicly on the board if filled)</label>
             <textarea id="fb-note-${item.id}" rows="2" placeholder="Optional public response or status note..." style="width: 100%; box-sizing: border-box; background: #141418; color: #efeff1; border: 1px solid #3a3a44; border-radius: 6px; padding: 8px 10px; font-size: 13px; resize: vertical;">${escapeFeedbackHtml(item.admin_note || '')}</textarea>
           </div>
+          <div id="fb-points-row-${item.id}" class="fb-points-row">
+            <span>Give points to <strong style="color: #efeff1;">${escapeFeedbackHtml(item.username)}</strong></span>
+            ${FEEDBACK_POINT_PRESETS.map(amount => `<button type="button" onclick="awardFeedbackPoints(${item.id}, ${amount})">${amount.toLocaleString()}</button>`).join('')}
+            <input type="number" id="fb-points-custom-${item.id}" min="1" step="1" placeholder="Custom amount" aria-label="Custom points amount">
+            <button type="button" onclick="awardFeedbackPoints(${item.id}, document.getElementById('fb-points-custom-${item.id}').value)">Give custom</button>
+          </div>
         </div>
       `;
     }).join('');
+  }
+
+  async function awardFeedbackPoints(id, rawAmount) {
+    const item = adminFeedbackItems.find(i => i.id === id);
+    if (!item) return;
+    const amount = Number(rawAmount);
+    if (!Number.isInteger(amount) || amount <= 0) {
+      return showToast('Enter a whole number of points.', 'error');
+    }
+    const already = item.points_awarded || 0;
+    const reminder = already ? ` They already got ${already.toLocaleString()} for this post.` : '';
+    if (!confirm(`Give ${amount.toLocaleString()} points to ${item.username}?${reminder}`)) return;
+
+    const controls = document.querySelectorAll(`#fb-points-row-${id} button, #fb-points-row-${id} input`);
+    controls.forEach(el => { el.disabled = true; });
+    try {
+      const res = await fetch(`/api/admin/feedback/${id}/points`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount, already_awarded: already })
+      });
+      const data = await res.json();
+      if (!data.success) {
+        showToast(data.error || 'Failed to give points', 'error');
+        return;
+      }
+      // Update just this post, so an unsaved note or status is kept
+      item.points_awarded = data.points_awarded;
+      const badge = document.getElementById(`fb-points-${id}`);
+      if (badge) {
+        badge.textContent = feedbackPointsLabel(item);
+        badge.hidden = false;
+      }
+      const custom = document.getElementById(`fb-points-custom-${id}`);
+      if (custom) custom.value = '';
+      showToast(`Gave ${amount.toLocaleString()} points to ${item.username}.`, 'success');
+    } catch (err) {
+      showToast('Error giving points: ' + err.message, 'error');
+    } finally {
+      controls.forEach(el => { el.disabled = false; });
+    }
   }
 
   async function saveAdminFeedback(id) {

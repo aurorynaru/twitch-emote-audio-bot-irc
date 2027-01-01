@@ -113,9 +113,14 @@ export function setupRoutes(app, {
   thirdPartyEmotes,
   twitchEmoteUrls,
   channels = [],
-  isStreamerLive
+  isStreamerLive,
+  getPointStreams
 }) {
   resolveCurrentChannelId = getCurrentChannelId || resolveCurrentChannelId;
+  const getWatchBannerChannel = () =>
+    (globalConfig['watch_banner_channel'] || 'admiralbulldog247').trim();
+  const getPointStreamsPayload = () =>
+    getPointStreams ? { pointStreams: getPointStreams(getWatchBannerChannel()) } : {};
   const validChannelIds = new Set(channels.flatMap(channel => [channel.id, channel.login]));
 
   const adminAuth = async (req, res, next) => {
@@ -527,6 +532,7 @@ export function setupRoutes(app, {
 
   const FEEDBACK_CATEGORIES = new Set(['bug', 'feature', 'balance', 'general']);
   const FEEDBACK_STATUSES = new Set(['open', 'reviewed', 'planned', 'resolved', 'dismissed']);
+  const MAX_FEEDBACK_POINTS = 1_000_000;
   const feedbackRateLimits = new Map();
   const twitchTokenCache = new Map();
 
@@ -585,6 +591,9 @@ export function setupRoutes(app, {
     try {
       await db.exec(`ALTER TABLE user_feedback_votes ADD COLUMN vote INTEGER NOT NULL DEFAULT 1`);
     } catch {}
+    try {
+      await db.exec(`ALTER TABLE user_feedback ADD COLUMN points_awarded INTEGER NOT NULL DEFAULT 0`);
+    } catch {}
   }
 
   app.get('/api/feedback', async (req, res) => {
@@ -607,6 +616,7 @@ export function setupRoutes(app, {
           f.message,
           f.status,
           f.admin_note,
+          f.points_awarded,
           f.created_at,
           f.updated_at,
           COALESCE(SUM(v.vote), 0) AS score,
@@ -632,16 +642,19 @@ export function setupRoutes(app, {
       const items = rows.map(row => {
         const isAnon = Number(row.is_anonymous) === 1;
         const userVote = userVotesMap.get(row.id) || 0;
+        const isOwn = viewerLogin ? String(row.username || '').toLowerCase() === viewerLogin : false;
         return {
           id: row.id,
           author: isAnon ? 'Anonymous' : row.username,
           is_anonymous: isAnon,
-          is_own: viewerLogin ? String(row.username || '').toLowerCase() === viewerLogin : false,
+          is_own: isOwn,
           category: row.category || 'general',
           title: row.title,
           message: row.message,
           status: row.status || 'open',
           admin_note: row.admin_note || '',
+          // A matching jump in someone's balance could reveal an anonymous author
+          points_awarded: isAnon && !isOwn ? 0 : Number(row.points_awarded) || 0,
           score: Number(row.score) || 0,
           upvotes: Number(row.upvotes) || 0,
           downvotes: Number(row.downvotes) || 0,
@@ -914,6 +927,66 @@ export function setupRoutes(app, {
       res.json({ success: true });
     } catch (e) {
       console.error('Error in PATCH /api/admin/feedback/:id:', e);
+      res.status(500).json({ success: false, error: e.message });
+    }
+  });
+
+  app.post('/api/admin/feedback/:id/points', adminAuth, requirePermission('tab-feedback'), express.json(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id, 10);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ success: false, error: 'Invalid feedback ID' });
+      }
+      const amount = Number(req.body.amount);
+      if (!Number.isInteger(amount) || amount <= 0 || amount > MAX_FEEDBACK_POINTS) {
+        return res.status(400).json({ success: false, error: `Enter a whole number from 1 to ${MAX_FEEDBACK_POINTS.toLocaleString('en-US')}.` });
+      }
+      const alreadyAwarded = Number(req.body.already_awarded);
+      if (!Number.isInteger(alreadyAwarded) || alreadyAwarded < 0) {
+        return res.status(400).json({ success: false, error: 'Missing the points already given. Refresh and try again.' });
+      }
+
+      const db = getDb();
+      await ensureFeedbackTables(db);
+      const existing = await db.get('SELECT username FROM user_feedback WHERE id = ?', [id]);
+      if (!existing) {
+        return res.status(404).json({ success: false, error: 'Feedback not found' });
+      }
+
+      // Only the first of two identical requests (a double click, or two admins) matches
+      const claimed = await db.run(
+        'UPDATE user_feedback SET points_awarded = points_awarded + ? WHERE id = ? AND points_awarded = ?',
+        [amount, id, alreadyAwarded]
+      );
+      if (!claimed.changes) {
+        return res.status(409).json({ success: false, error: 'This post was just given points. Refresh to see the new total.' });
+      }
+
+      const login = String(existing.username).toLowerCase();
+      try {
+        await withoutRecapPoints(login, () =>
+          db.run(
+            `INSERT INTO users (username, points) VALUES (?, ?)
+             ON CONFLICT(username) DO UPDATE SET points = points + excluded.points`,
+            [login, amount]
+          )
+        );
+      } catch (e) {
+        await db.run('UPDATE user_feedback SET points_awarded = points_awarded - ? WHERE id = ?', [amount, id]);
+        throw e;
+      }
+
+      const total = alreadyAwarded + amount;
+      await logAudit(
+        req.adminUser ? req.adminUser.username : 'Admin',
+        'AWARD_FEEDBACK_POINTS',
+        `feedback #${id} (${login})`,
+        String(alreadyAwarded),
+        String(total)
+      );
+      res.json({ success: true, points_awarded: total });
+    } catch (e) {
+      console.error('Error in POST /api/admin/feedback/:id/points:', e);
       res.status(500).json({ success: false, error: e.message });
     }
   });
@@ -1850,7 +1923,8 @@ export function setupRoutes(app, {
         cooldowns: {
           command: commandCooldowns ? Object.fromEntries(commandCooldowns) : {},
           playsound: playsoundCooldowns ? Object.fromEntries(playsoundCooldowns) : {}
-        }
+        },
+        ...getPointStreamsPayload()
       });
     } catch (error) {
       res.status(500).json({ success: false, error: error.message });
@@ -1881,9 +1955,7 @@ export function setupRoutes(app, {
         },
         watchBanner: {
           enabled: globalConfig['watch_banner_enabled'] !== 'false',
-          channel: (globalConfig['watch_banner_channel'] !== undefined && globalConfig['watch_banner_channel'] !== ''
-            ? globalConfig['watch_banner_channel']
-            : 'admiralbulldog247').trim(),
+          channel: getWatchBannerChannel(),
           intervalMinutes: parseInt(globalConfig['watch_banner_interval_minutes'] || globalConfig['reward_passive_interval_minutes'] || '10', 10),
           nonsubPoints: parseInt(globalConfig['watch_banner_nonsub_points'] || globalConfig['reward_passive_nonsub'] || '60', 10),
           subPoints: parseInt(globalConfig['watch_banner_sub_points'] || globalConfig['reward_passive_sub'] || '300', 10),
@@ -1891,6 +1963,7 @@ export function setupRoutes(app, {
             ? globalConfig['watch_banner_chat_bonus_note']
             : 'Chat at least once during the stream so your sub badge is verified for the higher subscriber rate.'
         },
+        ...getPointStreamsPayload(),
         builtInAliases: customAliasesMap ? Object.fromEntries(customAliasesMap) : {},
         cooldowns: {
           command: commandCooldowns ? Object.fromEntries(commandCooldowns) : {},

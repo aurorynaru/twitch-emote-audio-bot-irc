@@ -62,6 +62,12 @@ import {
   clampAllUsersToLevelCap,
 } from "./level-cap.js";
 import { evaluateRaffleEligibility } from "./raffle-guard.js";
+import {
+  addChatRewards,
+  createPassivePayout,
+  orderPointStreams,
+  summarizeChatRewards,
+} from "./point-activity.js";
 import { createScheduledResets } from "./scheduled-reset.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -161,6 +167,8 @@ function createChannelRuntime(login, index) {
       passiveRewardLastRun: null,
       passiveRewardRunning: false,
       passiveRewardLastError: null,
+      lastPassivePayout: null,
+      recentChatRewards: [],
       recapPresenceLastRun: null,
       recapPresenceLastError: null,
     },
@@ -315,6 +323,67 @@ function getPassiveRewardSettings(runtime = getChannelRuntime()) {
       60,
     ),
   };
+}
+
+function getChatRewardSettings(runtime = getChannelRuntime()) {
+  const cooldownMinutes = parseInt(
+    runtime.config["reward_chat_cooldown"] || "25",
+    10,
+  );
+  return {
+    cooldownMinutes,
+    // How far back "recent" goes; still useful when the cooldown is off
+    windowMinutes: cooldownMinutes > 0 ? cooldownMinutes : 10,
+    subscriberPoints: parseInt(runtime.config["reward_chat_sub"] || "750", 10),
+    nonSubscriberPoints: parseInt(
+      runtime.config["reward_chat_nonsub"] || "500",
+      10,
+    ),
+  };
+}
+
+// Recent point rewards for the public dashboard: the watch banner's channel
+// first, then the main stream.
+function getPointStreams(selectedLogin) {
+  return orderPointStreams(channelList, selectedLogin).map((runtime) => {
+    const { state } = runtime;
+    const stream = {
+      channel: runtime.login,
+      isMain: runtime.isMain,
+      isLive: state.isStreamLiveCached,
+    };
+
+    if (getPointEarningMode(runtime) === POINT_EARNING_MODE_PASSIVE) {
+      const settings = getPassiveRewardSettings(runtime);
+      return {
+        ...stream,
+        mode: "passive",
+        intervalMinutes: settings.intervalMinutes,
+        subPoints: settings.subscriberPoints,
+        nonsubPoints: settings.nonSubscriberPoints,
+        nextAwardAt:
+          state.isStreamLiveCached && state.passiveRewardLastRun !== null
+            ? state.passiveRewardLastRun + settings.intervalMinutes * 60 * 1000
+            : null,
+        latest: state.lastPassivePayout,
+      };
+    }
+
+    const settings = getChatRewardSettings(runtime);
+    return {
+      ...stream,
+      mode: "chat",
+      intervalMinutes: settings.cooldownMinutes,
+      windowMinutes: settings.windowMinutes,
+      subPoints: settings.subscriberPoints,
+      nonsubPoints: settings.nonSubscriberPoints,
+      nextAwardAt: null,
+      latest: summarizeChatRewards(
+        state.recentChatRewards,
+        settings.windowMinutes * 60 * 1000,
+      ),
+    };
+  });
 }
 
 function hasSubscriberChatBadge(tags = {}) {
@@ -1797,6 +1866,7 @@ setupRoutes(app, {
   channels: channelList.map(({ id, login, isMain }) => ({ id, login, isMain })),
   isStreamerLive: async () =>
     channelState.isStreamerLive ? await channelState.isStreamerLive() : false,
+  getPointStreams,
 });
 
 app.use(express.static(path.join(__dirname, "public")));
@@ -2162,6 +2232,7 @@ async function start() {
     }
     if (eligibleChatters.size === 0) return 0;
 
+    const recipients = [];
     await db.exec("BEGIN TRANSACTION");
     try {
       for (const [userId, username] of eligibleChatters) {
@@ -2174,11 +2245,16 @@ async function start() {
            ON CONFLICT(username) DO UPDATE SET points = points + excluded.points`,
           [username, amount],
         );
+        recipients.push({ username, amount, isSub: subscriberIds.has(userId) });
       }
       await db.exec("COMMIT");
     } catch (error) {
       await db.exec("ROLLBACK");
       throw error;
+    }
+
+    if (recipients.length > 0) {
+      channelState.lastPassivePayout = createPassivePayout(recipients);
     }
 
     console.log(
@@ -2801,6 +2877,7 @@ async function start() {
     pendingEmoteCounts.clear();
     const emoteUrls = new Map(pendingEmoteUrls.entries());
     pendingEmoteUrls.clear();
+    const chatRewards = [];
 
     try {
       await db.exec("BEGIN TRANSACTION");
@@ -2851,6 +2928,12 @@ async function start() {
              ON CONFLICT(username) DO UPDATE SET points = points + excluded.points`,
             [username, data.pointsReward],
           );
+          chatRewards.push({
+            username,
+            amount: data.pointsReward,
+            isSub: data.isSubscriber,
+            awardedAt: data.lastMessageTime,
+          });
         }
       }
 
@@ -2866,6 +2949,11 @@ async function start() {
         );
       }
       await db.exec("COMMIT");
+      channelState.recentChatRewards = addChatRewards(
+        channelState.recentChatRewards,
+        chatRewards,
+        getChatRewardSettings().windowMinutes * 60 * 1000,
+      );
     } catch (e) {
       console.error("Batch chat update failed:", e);
       await db.exec("ROLLBACK");
@@ -3332,7 +3420,7 @@ async function start() {
         }
 
         const key = args[0].toLowerCase();
-        const value = args[1];
+        let value = args[1];
 
         const validKeys = [
           "level_base_cost",
@@ -3357,6 +3445,19 @@ async function start() {
             chatterName,
           );
           return;
+        }
+
+        // Costs are whole points; the rates are decimals and stay as typed
+        if (key.endsWith("_cost")) {
+          const cost = parseAmount(value);
+          if (isNaN(cost) || cost < 0) {
+            await sendChatMessage(
+              `${chatterName} invalid cost! Use a number like 500 or 10k.`,
+              chatterName,
+            );
+            return;
+          }
+          value = cost.toString();
         }
 
         // Save to DB
@@ -3435,7 +3536,7 @@ async function start() {
             spendAmount = Math.floor(user.points * (pct / 100));
           }
         } else {
-          const parsed = parseInt(arg, 10);
+          const parsed = parseAmount(arg);
           if (!isNaN(parsed) && parsed > 0) {
             spendAmount = parsed;
           }
@@ -3617,11 +3718,8 @@ async function start() {
           if (qtyWord === "all") {
             qty = "all";
             hasQty = true;
-          } else if (
-            !isNaN(parseInt(qtyWord, 10)) &&
-            parseInt(qtyWord, 10) > 0
-          ) {
-            qty = parseInt(qtyWord, 10);
+          } else if (parseAmount(qtyWord.replace(/x$/, "")) > 0) {
+            qty = parseAmount(qtyWord.replace(/x$/, ""));
             hasQty = true;
           }
 
@@ -6285,7 +6383,7 @@ async function start() {
 
         const emote1 = args[0];
         const emote2 = args[1];
-        const cost = parseInt(args[2], 10);
+        const cost = parseAmount(args[2]);
         const durationStr = args[3];
 
         if (isNaN(cost) || cost < 0) {
@@ -7570,7 +7668,7 @@ async function start() {
             (setting === "cost" || setting === "cooldown")
           ) {
             if (setting === "cost") {
-              const costVal = parseInt(value, 10);
+              const costVal = parseAmount(value);
               if (isNaN(costVal) || costVal < 0) {
                 await sendChatMessage(
                   `${chatterName} invalid cost! It must be a number >= 0.`,
@@ -7635,6 +7733,16 @@ async function start() {
             return;
           }
           finalValue = parsedTime.toString();
+        } else if (setting === "cost" || setting === "max_limit") {
+          const parsedAmount = parseAmount(value);
+          if (isNaN(parsedAmount) || parsedAmount < 0) {
+            await sendChatMessage(
+              `${chatterName} invalid ${setting}! Use a number like 500 or 10k.`,
+              chatterName,
+            );
+            return;
+          }
+          finalValue = parsedAmount.toString();
         }
 
         const configKey = `cmd_${targetCmd}_${setting}`;
@@ -7693,7 +7801,7 @@ async function start() {
             }
             value = parsedTime.toString();
           } else {
-            value = parseInt(value, 10);
+            value = parseAmount(value);
             if (isNaN(value) || value < 0) {
               await sendChatMessage(
                 `Value must be a valid number or 'default'`,
@@ -7979,7 +8087,7 @@ async function start() {
           return;
         }
 
-        const cost = parseInt(args[1], 10);
+        const cost = parseAmount(args[1]);
         if (isNaN(cost) || cost < 0) {
           await sendChatMessage(
             `${chatterName} invalid cost! It must be a number >= 0.`,
@@ -8196,8 +8304,8 @@ async function start() {
         }
 
         const type = args[0].toLowerCase();
-        const val1 = parseInt(args[1], 10);
-        const val2 = args.length > 2 ? parseInt(args[2], 10) : null;
+        const val1 = parseAmount(args[1]);
+        const val2 = args.length > 2 ? parseAmount(args[2]) : null;
 
         if (isNaN(val1)) {
           await sendChatMessage(`Invalid value: ${args[1]}`);
@@ -8219,7 +8327,7 @@ async function start() {
             );
             return;
           }
-          const val3 = parseInt(args[3], 10);
+          const val3 = parseAmount(args[3]);
           if (isNaN(val2) || isNaN(val3)) {
             await sendChatMessage(`Invalid values for scaling or cap.`);
             return;
@@ -8324,9 +8432,9 @@ async function start() {
         if (!targetUser) return false;
 
         let amount = 1;
-        let lastArg = args[args.length - 1];
-        if (!isNaN(parseInt(lastArg, 10)) && parseInt(lastArg, 10) > 0) {
-          amount = parseInt(lastArg, 10);
+        const lastArg = parseAmount(args[args.length - 1].replace(/x$/i, ""));
+        if (lastArg > 0) {
+          amount = lastArg;
           args.pop(); // remove amount from args
         }
 
@@ -10895,6 +11003,7 @@ export const testInternals = {
   customAliasesMap,
   getPointEarningMode,
   getPassiveRewardSettings,
+  getPointStreams,
   hasSubscriberChatBadge,
   areRandomSupportRafflesEnabled,
   isSupportPointRewardEnabled,

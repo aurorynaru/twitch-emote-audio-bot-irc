@@ -22,21 +22,19 @@ export const parseFlexibleTime = (timeStr) => {
   return NaN;
 };
 
-export const parseAmount = (amountStr) => {
-  if (!amountStr) return NaN;
-  amountStr = amountStr.toLowerCase();
-  
-  let multiplier = 1;
-  if (amountStr.endsWith('k')) multiplier = 1000;
-  else if (amountStr.endsWith('m')) multiplier = 1000000;
-  else if (amountStr.endsWith('b')) multiplier = 1000000000;
+const AMOUNT_MULTIPLIERS = { k: 1_000, m: 1_000_000, b: 1_000_000_000 };
 
-  if (multiplier !== 1) {
-    amountStr = amountStr.slice(0, -1);
-  }
-  
-  const val = parseFloat(amountStr);
-  return isNaN(val) ? NaN : Math.floor(val * multiplier);
+// Reads 500, 10k, 2.5m, 1b and 10,000. Anything else is NaN rather than a
+// partial number, so a typo never spends the wrong amount.
+export const parseAmount = (amountStr) => {
+  let text = String(amountStr ?? "").trim().toLowerCase();
+  if (/^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(text)) text = text.replaceAll(",", "");
+
+  const match = text.match(/^([+-]?(?:\d+\.?\d*|\.\d+))([kmb]?)$/);
+  if (!match) return NaN;
+  const value = Number(match[1]) * (AMOUNT_MULTIPLIERS[match[2]] ?? 1);
+  // 2.3 * 1,000,000 is 2299999.9999999995, so tidy it before rounding down
+  return Math.floor(Math.round(value * 1000) / 1000);
 };
 
 export function adminAuth(req, res, next) {
