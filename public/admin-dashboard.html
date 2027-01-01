@@ -1057,7 +1057,47 @@
   </div>
   <div id="tab-items" class="tab-pane">
     <h2>Items Management</h2>
-    
+
+    <div class="card" style="margin-bottom: 20px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
+        <div>
+          <h3 style="margin: 0;">Effect Stack Caps <span class="tooltip-icon" data-tooltip="Hard caps across all items sharing the same stackable effect. Set to 0 for unlimited. Saving Fishing Delay Cap immediately clamps any overflowing active fish timers.">ⓘ</span></h3>
+          <p style="margin: 4px 0 0 0; color: #adadb8; font-size: 13px;">Caps apply across all items with the same effect (e.g. Desolate land + drought). Excess items are not consumed when a target is already at cap.</p>
+        </div>
+        <button class="save-btn" type="button" onclick="saveEffectStackCaps()">Save Stack Caps</button>
+      </div>
+      <div class="grid">
+        <div class="form-group">
+          <label>Fishing Delay Cap (mins, 0 = unlimited)</label>
+          <input type="number" min="0" id="cap_fishing_debuff_minutes" data-cap-key="effect_cap_fishing_debuff_minutes" data-cap-def="60" value="60">
+        </div>
+        <div class="form-group">
+          <label>Point Shield Cap (uses, 0 = unlimited)</label>
+          <input type="number" min="0" id="cap_point_shield_uses" data-cap-key="effect_cap_point_shield_uses" data-cap-def="10" value="10">
+        </div>
+        <div class="form-group">
+          <label>Point Defense Cap (uses, 0 = unlimited)</label>
+          <input type="number" min="0" id="cap_point_defense_uses" data-cap-key="effect_cap_point_defense_uses" data-cap-def="10" value="10">
+        </div>
+        <div class="form-group">
+          <label>Mirror Shield Cap (uses, 0 = unlimited)</label>
+          <input type="number" min="0" id="cap_mirror_shield_uses" data-cap-key="effect_cap_mirror_shield_uses" data-cap-def="5" value="5">
+        </div>
+        <div class="form-group">
+          <label>Duel Shield Cap (uses, 0 = unlimited)</label>
+          <input type="number" min="0" id="cap_duel_shield_uses" data-cap-key="effect_cap_duel_shield_uses" data-cap-def="5" value="5">
+        </div>
+        <div class="form-group">
+          <label>Auto Duel Cap (uses, 0 = unlimited)</label>
+          <input type="number" min="0" id="cap_auto_duel_uses" data-cap-key="effect_cap_auto_duel_uses" data-cap-def="5" value="5">
+        </div>
+        <div class="form-group">
+          <label>Raffle Ticket Multiplier Cap (uses, 0 = unlimited)</label>
+          <input type="number" min="0" id="cap_raffle_ticket_multiplier" data-cap-key="effect_cap_raffle_ticket_multiplier" data-cap-def="5" value="5">
+        </div>
+      </div>
+    </div>
+
     <div class="card" style="margin-bottom: 20px;">
       <h3>Add / Edit Item <span class="tooltip-icon" data-tooltip="Create a new item or edit an existing one. Using an existing name will update it.">ⓘ</span></h3>
       <div class="grid">
@@ -1206,7 +1246,7 @@
 
     <div class="card" style="border-color: #ef4444; background: rgba(239, 68, 68, 0.06); margin-bottom: 20px;">
       <h3 style="color: #ef4444; margin-bottom: 8px;">Reset Database (Points, Levels &amp; Items) <span class="tooltip-icon" data-tooltip="Resets all users' points to 0, XP/levels to Level 1, level cap back to base cap, and clears all user inventories and active item effects. You can also delete this channel's recap data. Items, playsounds, trivia, and commands are preserved.">ⓘ</span></h3>
-      <p style="color: #adadb8; font-size: 0.9rem; margin-top: 0; margin-bottom: 12px;">Permanently wipes all users' points, levels (XP), inventories, and active item effects. Head Admin only.</p>
+      <p style="color: #adadb8; font-size: 0.9rem; margin-top: 0; margin-bottom: 12px;">Permanently wipes all users' points, levels (XP), inventories, active item effects, and leaderboard stats (duels, raffles, gamble, bets, chatwar). Head Admin only.</p>
       <button class="save-btn" style="background-color: #dc2626; width: 100%;" id="openResetDbModalBtn">Reset All User Points, Levels &amp; Items</button>
 
       <h4 style="margin: 20px 0 6px;">Automatic Reset</h4>
@@ -1604,6 +1644,7 @@
               <label style="display: flex; align-items: center; gap: 5px; cursor: pointer; font-weight: normal;"><input type="checkbox" class="admin-perm-cb" value="tab-playsounds"> Playsounds</label>
               <label style="display: flex; align-items: center; gap: 5px; cursor: pointer; font-weight: normal;"><input type="checkbox" class="admin-perm-cb" value="tab-routes"> Links</label>
               <label style="display: flex; align-items: center; gap: 5px; cursor: pointer; font-weight: normal;"><input type="checkbox" class="admin-perm-cb" value="tab-submissions"> Submissions</label>
+              <label style="display: flex; align-items: center; gap: 5px; cursor: pointer; font-weight: normal;"><input type="checkbox" class="admin-perm-cb" value="tab-feedback"> Feedback</label>
               <label style="display: flex; align-items: center; gap: 5px; cursor: pointer; font-weight: normal;"><input type="checkbox" class="admin-perm-cb" value="tab-manage-data"> Manage Data</label>
               <label style="display: flex; align-items: center; gap: 5px; cursor: pointer; font-weight: normal;"><input type="checkbox" class="admin-perm-cb" value="tab-audit"> Audit Logs</label>
             </div>
@@ -1645,6 +1686,7 @@
     <ul style="color: #adadb8; font-size: 0.88rem; margin: 0 0 14px 0; padding-left: 20px; line-height: 1.6;">
       <li>All user <strong>points</strong> reset to <code>0</code></li>
       <li>All user <strong>levels / XP</strong> reset to <code>Level 1</code> (and level cap reset to base)</li>
+      <li>All leaderboard stats cleared (<strong>duels, raffles, gamble, bets, chatwar</strong>) and targeted item hit logs</li>
       <li>All user <strong>inventories</strong>, active item effects, modifiers, and pending fish deleted</li>
     </ul>
     <p style="color: #a1a1aa; font-size: 0.84rem; margin-top: 0;">
@@ -1838,6 +1880,12 @@
     { key: 'reward_passive_sub', label: 'Passive Reward: Verified Subscriber', type: 'number', def: 300, category: 'Rewards Config', tooltip: 'Points awarded when Twitch has shown this user\'s subscriber or founder badge in chat during the current stream' },
     { key: 'reward_passive_nonsub', label: 'Passive Reward: Non-Sub / Unknown', type: 'number', def: 60, category: 'Rewards Config', tooltip: 'Points awarded when the user is a non-subscriber or has not chatted this stream, so subscriber status is unknown' },
     { key: 'reward_passive_interval_minutes', label: 'Passive Reward Interval (mins)', type: 'number', def: 10, category: 'Rewards Config', tooltip: 'How often to snapshot the live stream chatters list and award passive points' },
+    { key: 'watch_banner_enabled', label: 'Show Watch-to-Earn Top Banner', type: 'checkbox', def: true, category: 'Watch Banner Config', tooltip: 'Display a global announcement banner across all tabs on the user dashboard explaining how watching earns points.' },
+    { key: 'watch_banner_channel', label: 'Watch Channel Name', type: 'text', def: 'admiralbulldog247', category: 'Watch Banner Config', tooltip: 'Twitch channel name featured in the top banner and FAQ (links to twitch.tv/<channel>).' },
+    { key: 'watch_banner_interval_minutes', label: 'Banner: Watch Interval (mins)', type: 'number', def: 10, category: 'Watch Banner Config', tooltip: 'Minutes watched per reward tick shown in the banner and FAQ.' },
+    { key: 'watch_banner_nonsub_points', label: 'Banner: Non-Sub Points', type: 'number', def: 60, category: 'Watch Banner Config', tooltip: 'Points earned per interval for non-subs / lurkers shown in the banner and FAQ.' },
+    { key: 'watch_banner_sub_points', label: 'Banner: Subscriber Points', type: 'number', def: 300, category: 'Watch Banner Config', tooltip: 'Points earned per interval for verified subscribers shown in the banner and FAQ.' },
+    { key: 'watch_banner_chat_bonus_note', label: 'Banner: Chat / Sub Verification Note', type: 'text', def: 'Chat at least once during the stream so your sub badge is verified for the higher subscriber rate.', category: 'Watch Banner Config', tooltip: 'Extra note shown in the banner tooltip and FAQ about chatting / subscriber verification.' },
     { key: 'reward_trivia', label: 'Reward: Trivia Winner', type: 'number', def: 1000, category: 'Trivia Config', tooltip: 'Points rewarded to the first person to guess the correct trivia answer' },
     { key: 'reward_trivia_submitter', label: 'Reward: Trivia Submitter', type: 'number', def: 50, category: 'Trivia Config', tooltip: 'Points rewarded to the submitter when their trivia is answered' },
     { key: 'reward_playsound_submitter', label: 'Reward: Playsound Submitter', type: 'number', def: 50, category: 'Rewards Config', tooltip: 'Points rewarded to the submitter when their playsound is played' },
@@ -2114,7 +2162,46 @@
     });
   }
 
+  function populateEffectStackCaps() {
+    document.querySelectorAll('input[data-cap-key]').forEach(input => {
+      const key = input.dataset.capKey;
+      const def = input.dataset.capDef || '0';
+      const val = configData.globalConfig && configData.globalConfig[key] !== undefined && configData.globalConfig[key] !== ''
+        ? configData.globalConfig[key]
+        : def;
+      input.value = val;
+    });
+  }
+
+  async function saveEffectStackCaps() {
+    const updates = [];
+    document.querySelectorAll('input[data-cap-key]').forEach(input => {
+      const val = Math.max(0, parseInt(input.value, 10) || 0);
+      input.value = String(val);
+      updates.push({ key: input.dataset.capKey, value: String(val) });
+    });
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ updates })
+      });
+      const data = await res.json();
+      if (data.success) {
+        updates.forEach(u => {
+          if (configData.globalConfig) configData.globalConfig[u.key] = u.value;
+        });
+        alert('Effect Stack Caps saved! Any overflowing fishing timers have been clamped.');
+      } else {
+        alert(data.error || 'Failed to save Effect Stack Caps.');
+      }
+    } catch (err) {
+      alert('Error saving Effect Stack Caps: ' + err.message);
+    }
+  }
+
   function renderDashboard() {
+    populateEffectStackCaps();
     const globalGrid = document.getElementById('globalSettingsGrid');
     globalGrid.innerHTML = '';
     

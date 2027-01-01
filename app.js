@@ -1047,6 +1047,27 @@ async function initDb(runtime = getChannelRuntime()) {
     await db.exec(`ALTER TABLE user_feedback_votes ADD COLUMN vote INTEGER NOT NULL DEFAULT 1`);
   } catch (e) {}
 
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS item_usage_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      caster TEXT NOT NULL,
+      target TEXT NOT NULL,
+      item_name TEXT NOT NULL,
+      effect_type TEXT NOT NULL,
+      quantity INTEGER NOT NULL DEFAULT 1,
+      summary TEXT DEFAULT '',
+      created_at INTEGER NOT NULL
+    )
+  `);
+  await db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_item_usage_target_time
+    ON item_usage_logs (target, created_at DESC)
+  `);
+  try {
+    const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    await db.run("DELETE FROM item_usage_logs WHERE created_at < ?", [thirtyDaysAgo]);
+  } catch (e) {}
+
   await db
     .exec(
       `
@@ -1257,6 +1278,16 @@ async function initDb(runtime = getChannelRuntime()) {
     console.log(
       `* Level cap for ${runtime.login}: Lvl ${capSync.currentCap} (${capSync.usersAtCap}/${capSync.usersRequired} for Lvl ${capSync.nextCap})${clamped.clampedUsers > 0 ? ` — clamped ${clamped.clampedUsers} user(s) to cap` : ""}`,
     );
+
+    const fishClamp = await clampExistingFishingDelays(db, runtime.config);
+    await db.run(
+      "DELETE FROM active_effects WHERE effect_type = 'fishing_time_reduction' AND (effect_value < 0 OR effect_value >= 1)",
+    );
+    if (fishClamp.clampedPending > 0 || fishClamp.clampedModifiers > 0) {
+      console.log(
+        `* Clamped overflowing fishing delays for ${runtime.login}: ${fishClamp.clampedPending} active fish, ${fishClamp.clampedModifiers} queued modifiers`,
+      );
+    }
   } catch (err) {
     console.error("Error cleaning up database / migrating:", err);
   }
@@ -1552,6 +1583,8 @@ async function resetEconomyDatabase({ includeRecap = false } = {}) {
     await db.run("DELETE FROM active_effects");
     await db.run("DELETE FROM user_modifiers");
     await db.run("DELETE FROM pending_fish");
+    await db.run("DELETE FROM user_stats");
+    await db.run("DELETE FROM item_usage_logs");
     await db.run(
       "INSERT INTO app_config (key, value) VALUES ('level_cap_milestones', '0') ON CONFLICT(key) DO UPDATE SET value = '0'",
     );
@@ -1650,6 +1683,82 @@ async function getTwitchUserAvatar(username) {
   }
 }
 
+const EFFECT_CAP_CONFIG_MAP = {
+  fishing_debuff_target: { key: "effect_cap_fishing_debuff_minutes", def: 60 },
+  point_shield: { key: "effect_cap_point_shield_uses", def: 10 },
+  point_defense: { key: "effect_cap_point_defense_uses", def: 10 },
+  mirror_shield: { key: "effect_cap_mirror_shield_uses", def: 5 },
+  duel_shield: { key: "effect_cap_duel_shield_uses", def: 5 },
+  auto_duel: { key: "effect_cap_auto_duel_uses", def: 5 },
+  raffle_ticket_multiplier: { key: "effect_cap_raffle_ticket_multiplier", def: 5 },
+};
+
+function getEffectStackCap(effectType, configObj = globalConfig) {
+  const entry = EFFECT_CAP_CONFIG_MAP[effectType];
+  if (!entry) return 0;
+  const raw = configObj && configObj[entry.key];
+  if (raw === undefined || raw === null || raw === "") {
+    return entry.def;
+  }
+  const parsed = parseInt(raw, 10);
+  if (Number.isNaN(parsed) || parsed < 0) return entry.def;
+  return parsed;
+}
+
+async function clampExistingFishingDelays(database = db, configObj = globalConfig) {
+  if (!database) return { clampedPending: 0, clampedModifiers: 0 };
+  const capMins = getEffectStackCap("fishing_debuff_target", configObj);
+  if (capMins <= 0) return { clampedPending: 0, clampedModifiers: 0 };
+
+  const onlineBase = Math.max(
+    1,
+    parseFloat(configObj?.["cmd_!fish_time_online"] ?? "60") || 60,
+  );
+  const offlineBase = Math.max(
+    1,
+    parseFloat(configObj?.["cmd_!fish_time_offline"] ?? "5") || 5,
+  );
+  const maxBaseMins = Math.max(onlineBase, offlineBase);
+  const maxDelayMs = capMins * 60 * 1000;
+  const maxPendingCatchTime = Date.now() + (maxBaseMins + capMins) * 60 * 1000;
+
+  const pendingRes = await database.run(
+    "UPDATE pending_fish SET catch_time = ? WHERE catch_time > ?",
+    [maxPendingCatchTime, maxPendingCatchTime],
+  );
+  const modRes = await database.run(
+    "UPDATE user_modifiers SET value = ? WHERE modifier = 'delayed_fish' AND value > ?",
+    [maxDelayMs, maxDelayMs],
+  );
+  return {
+    clampedPending: pendingRes?.changes || 0,
+    clampedModifiers: modRes?.changes || 0,
+  };
+}
+
+async function logTargetedItemUsage({ caster, target, itemName, effectType, quantity = 1, summary = "" }) {
+  try {
+    if (!db || !caster || !target) return;
+    const cleanCaster = String(caster).trim().toLowerCase();
+    const cleanTarget = String(target).trim().toLowerCase();
+    if (!cleanCaster || !cleanTarget || cleanCaster === cleanTarget) return;
+    await db.run(
+      "INSERT INTO item_usage_logs (caster, target, item_name, effect_type, quantity, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      [
+        cleanCaster,
+        cleanTarget,
+        String(itemName || ""),
+        String(effectType || ""),
+        Math.max(1, parseInt(quantity, 10) || 1),
+        String(summary || "").slice(0, 300),
+        Date.now(),
+      ],
+    );
+  } catch (err) {
+    console.error("Error logging targeted item usage:", err.message || err);
+  }
+}
+
 setupRoutes(app, {
   getDb: () => db,
   globalConfig,
@@ -1671,6 +1780,7 @@ setupRoutes(app, {
   adjustRecentChannelUserPoints,
   getUserCommandLogs,
   getTwitchUserAvatar,
+  clampExistingFishingDelays,
   commandLogsDbPath: COMMAND_LOGS_DB_PATH,
   checkpointCommandLogsDb,
   getRecapStatus,
@@ -3649,11 +3759,12 @@ async function start() {
                 (Math.random() * 1.5 + 1.5).toFixed(2),
               );
               itemConfig.isPercentage = false;
-            } else if (
-              ["fishing_time_reduction", "fishing_debuff_target"].includes(
-                rolledEffect,
-              )
-            ) {
+            } else if (rolledEffect === "fishing_time_reduction") {
+              itemConfig.effectValue = Number(
+                (Math.random() * 0.4 + 0.1).toFixed(2),
+              );
+              itemConfig.isPercentage = false;
+            } else if (rolledEffect === "fishing_debuff_target") {
               itemConfig.effectValue = Math.floor(Math.random() * 10) + 1;
               itemConfig.isPercentage = false;
             } else {
@@ -3751,9 +3862,40 @@ async function start() {
                 [chatterName, "free_fish", totalGranted, totalGranted],
               );
             } else if (itemName === "knife") {
+              const capUses = getEffectStackCap("auto_duel");
+              let granted = totalGranted;
+              if (capUses > 0) {
+                const modRow = await db.get(
+                  "SELECT value FROM user_modifiers WHERE username = ? AND modifier = 'auto_duel'",
+                  [chatterName],
+                );
+                const currentUses = Number(modRow?.value) || 0;
+                const room = Math.max(0, capUses - currentUses);
+                if (room <= 0) {
+                  await db.run(
+                    "UPDATE user_inventory SET quantity = quantity + ? WHERE username = ? AND item_name = ?",
+                    [amountToUse, chatterName, itemName],
+                  );
+                  chatMsgs.push(
+                    `⚠️ ${chatterName} is already at the max auto_duel stack cap (${capUses} uses)!`,
+                  );
+                  continue;
+                }
+                if (granted > room) {
+                  const neededItems = Math.min(amountToUse, Math.ceil(room / Math.max(1, usesPerItem)));
+                  const refundItems = amountToUse - neededItems;
+                  if (refundItems > 0) {
+                    await db.run(
+                      "UPDATE user_inventory SET quantity = quantity + ? WHERE username = ? AND item_name = ?",
+                      [refundItems, chatterName, itemName],
+                    );
+                  }
+                  granted = room;
+                }
+              }
               await db.run(
                 "INSERT INTO user_modifiers (username, modifier, value) VALUES (?, ?, ?) ON CONFLICT(username, modifier) DO UPDATE SET value = value + ?",
-                [chatterName, "auto_duel", totalGranted, totalGranted],
+                [chatterName, "auto_duel", granted, granted],
               );
             }
             chatMsgs.push(`${chatterName} used ${amountToUse}x ${itemName}!`);
@@ -3876,7 +4018,11 @@ async function start() {
               effectType === "global_point_debuff" ||
               effectType === "fishing_time_reduction"
             ) {
-              combinedValue = 1 - Math.pow(1 - baseValue, amountToUse);
+              const safeRate = Math.max(0, Math.min(0.85, baseValue));
+              combinedValue = Math.min(
+                0.85,
+                1 - Math.pow(1 - safeRate, amountToUse),
+              );
             } else if (
               effectType === "rarity_boost" ||
               effectType === "personal_xp_boost"
@@ -3911,46 +4057,107 @@ async function start() {
             }
           } else if (effectType === "fishing_debuff_target") {
             const actualTarget = useTarget || chatterName;
-            let timeToAddMinutes = baseValue * amountToUse;
-            if (itemConfig.isPercentage) {
-              const isLive = await isStreamerLive();
-              let baseTimeMinutes;
-              if (isLive) {
-                baseTimeMinutes = parseFloat(
+            const isLive = await isStreamerLive();
+            const baseTimeMinutes = isLive
+              ? parseFloat(
                   globalConfig["cmd_!fish_time_online"] !== undefined
                     ? globalConfig["cmd_!fish_time_online"]
-                    : "5",
-                );
-              } else {
-                baseTimeMinutes = parseFloat(
+                    : "60",
+                )
+              : parseFloat(
                   globalConfig["cmd_!fish_time_offline"] !== undefined
                     ? globalConfig["cmd_!fish_time_offline"]
-                    : "15",
+                    : "5",
                 );
-              }
-              timeToAddMinutes = baseTimeMinutes * baseValue * amountToUse;
-            }
-            const timeToAddMs = timeToAddMinutes * 60 * 1000;
+            const perItemMinutes = itemConfig.isPercentage
+              ? Math.max(0.1, baseTimeMinutes * baseValue)
+              : Math.max(0.1, baseValue);
+            let timeToAddMinutes = perItemMinutes * amountToUse;
+            let effectiveQty = amountToUse;
+
+            const capMins = getEffectStackCap("fishing_debuff_target");
             const pendingFish = await db.get(
               "SELECT * FROM pending_fish WHERE username = ?",
               [actualTarget],
             );
+
+            if (capMins > 0) {
+              const now = Date.now();
+              let remainingRoomMins = capMins;
+              if (pendingFish) {
+                const maxAllowedCatchTime = now + (baseTimeMinutes + capMins) * 60 * 1000;
+                remainingRoomMins = Math.max(
+                  0,
+                  (maxAllowedCatchTime - Number(pendingFish.catch_time || now)) / 60000,
+                );
+              } else {
+                const modRow = await db.get(
+                  "SELECT value FROM user_modifiers WHERE username = ? AND modifier = 'delayed_fish'",
+                  [actualTarget],
+                );
+                const currentModMins = (Number(modRow?.value) || 0) / 60000;
+                remainingRoomMins = Math.max(0, capMins - currentModMins);
+              }
+
+              if (remainingRoomMins <= 0.01) {
+                await db.run(
+                  "UPDATE user_inventory SET quantity = quantity + ? WHERE username = ? AND item_name = ?",
+                  [amountToUse, chatterName, itemName],
+                );
+                chatMsgs.push(
+                  `⚠️ ${actualTarget} is already at the max fishing delay cap (${capMins}m)!`,
+                );
+                continue;
+              }
+
+              if (timeToAddMinutes > remainingRoomMins) {
+                const neededItems = Math.min(
+                  amountToUse,
+                  Math.max(1, Math.ceil(remainingRoomMins / perItemMinutes)),
+                );
+                const refundItems = amountToUse - neededItems;
+                if (refundItems > 0) {
+                  await db.run(
+                    "UPDATE user_inventory SET quantity = quantity + ? WHERE username = ? AND item_name = ?",
+                    [refundItems, chatterName, itemName],
+                  );
+                }
+                effectiveQty = neededItems;
+                timeToAddMinutes = Number(remainingRoomMins.toFixed(1));
+              }
+            }
+
+            const timeToAddMs = Math.round(timeToAddMinutes * 60 * 1000);
             if (pendingFish) {
               await db.run(
                 "UPDATE pending_fish SET catch_time = catch_time + ? WHERE username = ?",
                 [timeToAddMs, actualTarget],
               );
-              chatMsgs.push(
-                `${chatterName} used ${amountToUse}x ${itemName} on ${actualTarget}! Added ${timeToAddMinutes} mins to their fish wait!`,
-              );
+              const msg = `${chatterName} used ${effectiveQty}x ${itemName} on ${actualTarget}! Added ${timeToAddMinutes} mins to their fish wait!`;
+              chatMsgs.push(msg);
+              await logTargetedItemUsage({
+                caster: chatterName,
+                target: actualTarget,
+                itemName,
+                effectType,
+                quantity: effectiveQty,
+                summary: `Added +${timeToAddMinutes}m to active fish wait`,
+              });
             } else {
               await db.run(
                 "INSERT INTO user_modifiers (username, modifier, value) VALUES (?, ?, ?) ON CONFLICT(username, modifier) DO UPDATE SET value = value + ?",
                 [actualTarget, "delayed_fish", timeToAddMs, timeToAddMs],
               );
-              chatMsgs.push(
-                `${chatterName} used ${amountToUse}x ${itemName} on ${actualTarget}! Next fish trip is ${timeToAddMinutes} mins longer!`,
-              );
+              const msg = `${chatterName} used ${effectiveQty}x ${itemName} on ${actualTarget}! Next fish trip is ${timeToAddMinutes} mins longer!`;
+              chatMsgs.push(msg);
+              await logTargetedItemUsage({
+                caster: chatterName,
+                target: actualTarget,
+                itemName,
+                effectType,
+                quantity: effectiveQty,
+                summary: `Added +${timeToAddMinutes}m to next fish trip`,
+              });
             }
           } else if (effectType === "steal_points") {
             const actualTarget = useTarget || chatterName;
@@ -4193,7 +4400,38 @@ async function start() {
               `${chatterName} cursed ${actualTarget} with a ${Math.round(combinedValue * 100)}% point debuff for ${itemConfig.effectDurationMinutes} mins using ${amountToUse}x ${itemName}!`,
             );
           } else {
-            const uses = itemConfig.uses * amountToUse;
+            const usesPerItem = Math.max(1, Number(itemConfig.uses) || 1);
+            let uses = usesPerItem * amountToUse;
+            const capUses = getEffectStackCap(effectType);
+            if (capUses > 0) {
+              const totalRow = await db.get(
+                "SELECT COALESCE(SUM(uses_left), 0) AS total_uses FROM active_effects WHERE target_user = ? AND effect_type = ? AND uses_left > 0",
+                [targetUser, effectType],
+              );
+              const currentTotalUses = Number(totalRow?.total_uses) || 0;
+              const room = Math.max(0, capUses - currentTotalUses);
+              if (room <= 0) {
+                await db.run(
+                  "UPDATE user_inventory SET quantity = quantity + ? WHERE username = ? AND item_name = ?",
+                  [amountToUse, chatterName, itemName],
+                );
+                chatMsgs.push(
+                  `⚠️ ${targetUser} is already at the max ${effectType} stack cap (${capUses} uses)!`,
+                );
+                continue;
+              }
+              if (uses > room) {
+                const neededItems = Math.min(amountToUse, Math.max(1, Math.ceil(room / usesPerItem)));
+                const refundItems = amountToUse - neededItems;
+                if (refundItems > 0) {
+                  await db.run(
+                    "UPDATE user_inventory SET quantity = quantity + ? WHERE username = ? AND item_name = ?",
+                    [refundItems, chatterName, itemName],
+                  );
+                }
+                uses = room;
+              }
+            }
             const existing = await db.get(
               "SELECT * FROM active_effects WHERE target_user = ? AND effect_type = ? AND effect_value = ?",
               [targetUser, effectType, baseValue],
@@ -4209,6 +4447,27 @@ async function start() {
                 [targetUser, effectType, baseValue, uses, chatterName],
               );
             }
+          }
+
+          if (
+            useTarget &&
+            useTarget !== chatterName &&
+            effectType !== "fishing_debuff_target" &&
+            [
+              "steal_points",
+              "destroy_points_target",
+              "personal_point_debuff_target",
+            ].includes(effectType)
+          ) {
+            const summaryText = chatMsgs.slice(chatMsgCountBefore).join(" ").trim();
+            await logTargetedItemUsage({
+              caster: chatterName,
+              target: useTarget,
+              itemName,
+              effectType,
+              quantity: amountToUse,
+              summary: summaryText || `Used ${amountToUse}x ${itemName}`,
+            });
           }
 
           if (itemConfig && itemConfig.rngPrefix) {
@@ -6455,7 +6714,8 @@ async function start() {
         );
         let multiplier = 1.0;
         for (const r of reductions) {
-          multiplier *= 1 - r.effect_value;
+          const safeVal = Math.max(0, Math.min(0.85, Number(r.effect_value) || 0));
+          multiplier *= 1 - safeVal;
         }
 
         const isLive = await isStreamerLive();
@@ -6473,7 +6733,7 @@ async function start() {
               : "15",
           );
         }
-        const clampedMultiplier = Math.max(0.15, multiplier);
+        const clampedMultiplier = Math.min(1.0, Math.max(0.15, multiplier));
         const finalTimeMinutes = Math.max(
           1,
           baseTimeMinutes * clampedMultiplier,

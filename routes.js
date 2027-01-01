@@ -103,6 +103,7 @@ export function setupRoutes(app, {
   adjustRecentChannelUserPoints,
   getUserCommandLogs,
   getTwitchUserAvatar,
+  clampExistingFishingDelays,
   commandLogsDbPath,
   checkpointCommandLogsDb,
   getRecapStatus,
@@ -411,6 +412,7 @@ export function setupRoutes(app, {
       }
 
       const db = getDb();
+      let fishingCapUpdated = false;
       for (const update of updates) {
         if (!update.key) continue;
         const val = update.value == null ? '' : String(update.value);
@@ -418,12 +420,19 @@ export function setupRoutes(app, {
         if (String(oldVal || '') !== val) {
           await db.run('INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?', [update.key, val, val]);
           globalConfig[update.key] = val;
+          if (update.key === 'effect_cap_fishing_debuff_minutes') {
+            fishingCapUpdated = true;
+          }
           if (update.key !== 'banned_words_list') {
             await logAudit(req.adminUser ? req.adminUser.username : 'admin', 'update_config', update.key, String(oldVal || ''), val);
           }
         }
       }
-      
+
+      if (fishingCapUpdated && typeof clampExistingFishingDelays === 'function') {
+        await clampExistingFishingDelays(db, globalConfig);
+      }
+
       broadcastConfig(globalConfig);
       res.json({ success: true });
     } catch (e) {
@@ -796,7 +805,7 @@ export function setupRoutes(app, {
     }
   });
 
-  app.get('/api/admin/feedback', adminAuth, async (req, res) => {
+  app.get('/api/admin/feedback', adminAuth, requirePermission('tab-feedback'), async (req, res) => {
     try {
       const db = getDb();
       await ensureFeedbackTables(db);
@@ -827,7 +836,7 @@ export function setupRoutes(app, {
     }
   });
 
-  app.patch('/api/admin/feedback/:id', adminAuth, requirePermission('submissions'), express.json(), async (req, res) => {
+  app.patch('/api/admin/feedback/:id', adminAuth, requirePermission('tab-feedback'), express.json(), async (req, res) => {
     try {
       const id = parseInt(req.params.id, 10);
       if (!Number.isInteger(id) || id <= 0) {
@@ -865,7 +874,7 @@ export function setupRoutes(app, {
     }
   });
 
-  app.delete('/api/admin/feedback/:id', adminAuth, requirePermission('submissions'), async (req, res) => {
+  app.delete('/api/admin/feedback/:id', adminAuth, requirePermission('tab-feedback'), async (req, res) => {
     try {
       const id = parseInt(req.params.id, 10);
       if (!Number.isInteger(id) || id <= 0) {
@@ -1826,6 +1835,18 @@ export function setupRoutes(app, {
           chat_sub: parseInt(globalConfig['reward_chat_sub'] || '750', 10),
           chat_nonsub: parseInt(globalConfig['reward_chat_nonsub'] || '500', 10)
         },
+        watchBanner: {
+          enabled: globalConfig['watch_banner_enabled'] !== 'false',
+          channel: (globalConfig['watch_banner_channel'] !== undefined && globalConfig['watch_banner_channel'] !== ''
+            ? globalConfig['watch_banner_channel']
+            : 'admiralbulldog247').trim(),
+          intervalMinutes: parseInt(globalConfig['watch_banner_interval_minutes'] || globalConfig['reward_passive_interval_minutes'] || '10', 10),
+          nonsubPoints: parseInt(globalConfig['watch_banner_nonsub_points'] || globalConfig['reward_passive_nonsub'] || '60', 10),
+          subPoints: parseInt(globalConfig['watch_banner_sub_points'] || globalConfig['reward_passive_sub'] || '300', 10),
+          chatNote: globalConfig['watch_banner_chat_bonus_note'] !== undefined
+            ? globalConfig['watch_banner_chat_bonus_note']
+            : 'Chat at least once during the stream so your sub badge is verified for the higher subscriber rate.'
+        },
         builtInAliases: customAliasesMap ? Object.fromEntries(customAliasesMap) : {},
         cooldowns: {
           command: commandCooldowns ? Object.fromEntries(commandCooldowns) : {},
@@ -1969,6 +1990,37 @@ export function setupRoutes(app, {
     } catch (err) {
       console.error('Error in /api/dashboard/user-avatar:', err);
       res.status(500).json({ success: false, error: 'Failed to load user avatar' });
+    }
+  });
+
+  app.get('/api/dashboard/user-item-hits/:username', async (req, res) => {
+    try {
+      const username = String(req.params.username || '').trim().toLowerCase();
+      if (!username) {
+        return res.status(400).json({ success: false, error: 'Username is required' });
+      }
+      const limit = Math.max(1, Math.min(100, parseInt(req.query.limit, 10) || 100));
+      const db = getDb();
+      await db.exec(`
+        CREATE TABLE IF NOT EXISTS item_usage_logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          caster TEXT NOT NULL,
+          target TEXT NOT NULL,
+          item_name TEXT NOT NULL,
+          effect_type TEXT NOT NULL,
+          quantity INTEGER NOT NULL DEFAULT 1,
+          summary TEXT DEFAULT '',
+          created_at INTEGER NOT NULL
+        )
+      `);
+      const hits = await db.all(
+        'SELECT id, caster, target, item_name, effect_type, quantity, summary, created_at FROM item_usage_logs WHERE target = ? ORDER BY created_at DESC LIMIT ?',
+        [username, limit]
+      );
+      res.json({ success: true, hits });
+    } catch (e) {
+      console.error('Error in /api/dashboard/user-item-hits:', e);
+      res.status(500).json({ success: false, error: 'Failed to load item usage history' });
     }
   });
 
