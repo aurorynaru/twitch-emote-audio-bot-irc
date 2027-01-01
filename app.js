@@ -9429,7 +9429,13 @@ async function start() {
                     )
                       ? lastSeenText
                       : messageText;
+                    const countEmotesOnce =
+                      globalConfig["emote_count_multiple_per_message"] === "once";
+                    const countEpmMultiple =
+                      globalConfig["epm_count_multiple_per_message"] === "multiple";
+                    const seenEmotesForCount = new Set();
                     const seenEmotesForEpm = new Set();
+                    const epmOccurrences = [];
                     for (const fragment of buildFragmentsFromIrc(
                       emoteSourceText,
                       tags["emotes"],
@@ -9437,12 +9443,19 @@ async function start() {
                       if (fragment.type === "emote") {
                         const name = fragment.text;
                         if (!name) continue;
-                        seenEmotesForEpm.add(name);
-                        pendingEmoteCounts.set(
-                          name,
-                          (pendingEmoteCounts.get(name) || 0) + 1,
-                        );
-                        recapEmotes.set(name, (recapEmotes.get(name) || 0) + 1);
+                        if (countEpmMultiple) {
+                          epmOccurrences.push(name);
+                        } else {
+                          seenEmotesForEpm.add(name);
+                        }
+                        if (!countEmotesOnce || !seenEmotesForCount.has(name)) {
+                          seenEmotesForCount.add(name);
+                          pendingEmoteCounts.set(
+                            name,
+                            (pendingEmoteCounts.get(name) || 0) + 1,
+                          );
+                          recapEmotes.set(name, (recapEmotes.get(name) || 0) + 1);
+                        }
                         if (fragment.emote?.id) {
                           pendingEmoteUrls.set(
                             name,
@@ -9452,24 +9465,34 @@ async function start() {
                       } else {
                         for (const word of fragment.text.split(/\s+/)) {
                           if (!word || !thirdPartyEmotes.has(word)) continue;
-                          seenEmotesForEpm.add(word);
-                          pendingEmoteCounts.set(
-                            word,
-                            (pendingEmoteCounts.get(word) || 0) + 1,
-                          );
-                          recapEmotes.set(
-                            word,
-                            (recapEmotes.get(word) || 0) + 1,
-                          );
+                          if (countEpmMultiple) {
+                            epmOccurrences.push(word);
+                          } else {
+                            seenEmotesForEpm.add(word);
+                          }
+                          if (!countEmotesOnce || !seenEmotesForCount.has(word)) {
+                            seenEmotesForCount.add(word);
+                            pendingEmoteCounts.set(
+                              word,
+                              (pendingEmoteCounts.get(word) || 0) + 1,
+                            );
+                            recapEmotes.set(
+                              word,
+                              (recapEmotes.get(word) || 0) + 1,
+                            );
+                          }
                           const tpUrl = thirdPartyEmotes.get(word)?.url;
                           if (tpUrl) pendingEmoteUrls.set(word, tpUrl);
                         }
                       }
                     }
 
-                    if (seenEmotesForEpm.size > 0) {
+                    const epmToRecord = countEpmMultiple
+                      ? epmOccurrences
+                      : Array.from(seenEmotesForEpm);
+                    if (epmToRecord.length > 0) {
                       const epmNow = Date.now();
-                      for (const name of seenEmotesForEpm) {
+                      for (const name of epmToRecord) {
                         let list = recentEmoteTimestamps.get(name);
                         if (!list) {
                           list = [];

@@ -652,7 +652,51 @@ export function setupRoutes(app, {
         };
       });
 
-      res.json({ success: true, items });
+      const emotes = {};
+      const candidateTokens = new Set();
+      for (const item of items) {
+        for (const field of [item.title, item.message, item.admin_note]) {
+          if (!field) continue;
+          for (const raw of String(field).split(/\s+/)) {
+            if (!raw) continue;
+            candidateTokens.add(raw);
+            const stripped = raw.replace(/^[^A-Za-z0-9_]+|[^A-Za-z0-9_]+$/g, '');
+            if (stripped && stripped !== raw) candidateTokens.add(stripped);
+          }
+        }
+      }
+
+      const missingTokens = [];
+      for (const token of candidateTokens) {
+        const tp = thirdPartyEmotes && thirdPartyEmotes.get(token);
+        const tw = twitchEmoteUrls && twitchEmoteUrls.get(token);
+        if (tp && tp.url) {
+          emotes[token] = tp.url;
+        } else if (tw) {
+          emotes[token] = tw;
+        } else {
+          missingTokens.push(token);
+        }
+      }
+
+      if (db && missingTokens.length > 0) {
+        const chunkSize = 200;
+        for (let i = 0; i < missingTokens.length; i += chunkSize) {
+          const chunk = missingTokens.slice(i, i + chunkSize);
+          const placeholders = chunk.map(() => '?').join(',');
+          const rows = await db.all(
+            `SELECT emote, emote_url FROM emote_stats WHERE emote IN (${placeholders}) AND emote_url IS NOT NULL AND emote_url != ''`,
+            chunk
+          );
+          for (const r of rows) {
+            if (r.emote && r.emote_url && !emotes[r.emote]) {
+              emotes[r.emote] = r.emote_url;
+            }
+          }
+        }
+      }
+
+      res.json({ success: true, items, emotes });
     } catch (e) {
       console.error('Error in GET /api/feedback:', e);
       res.status(500).json({ success: false, error: 'Failed to load feedback' });
@@ -1972,6 +2016,54 @@ export function setupRoutes(app, {
       res.json({ success: true, inventory, activeEffects, userModifiers, pendingFish, spamProtectedUsers });
     } catch (error) {
       res.status(500).json({ success: false, error: error.message });
+    }
+  });
+
+  app.get('/api/dashboard/emotes', async (req, res) => {
+    try {
+      const seen = new Map();
+      const inferProvider = (url) => {
+        const s = String(url || '');
+        if (s.includes('7tv.app')) return '7tv';
+        if (s.includes('frankerfacez')) return 'ffz';
+        if (s.includes('betterttv')) return 'bttv';
+        return 'twitch';
+      };
+
+      if (thirdPartyEmotes) {
+        for (const [name, data] of thirdPartyEmotes.entries()) {
+          if (name && data && data.url && !seen.has(name)) {
+            seen.set(name, { name, url: data.url, provider: inferProvider(data.url) });
+          }
+        }
+      }
+      if (twitchEmoteUrls) {
+        for (const [name, url] of twitchEmoteUrls.entries()) {
+          if (name && url && !seen.has(name)) {
+            seen.set(name, { name, url, provider: 'twitch' });
+          }
+        }
+      }
+
+      const db = getDb();
+      if (db) {
+        try {
+          const rows = await db.all(
+            "SELECT emote, emote_url FROM emote_stats WHERE emote_url IS NOT NULL AND emote_url != '' ORDER BY usage_count DESC LIMIT 500"
+          );
+          for (const r of rows) {
+            if (r.emote && r.emote_url && !seen.has(r.emote)) {
+              seen.set(r.emote, { name: r.emote, url: r.emote_url, provider: inferProvider(r.emote_url) });
+            }
+          }
+        } catch {}
+      }
+
+      res.set('Cache-Control', 'public, max-age=1800');
+      res.json({ success: true, emotes: Array.from(seen.values()) });
+    } catch (err) {
+      console.error('Error in /api/dashboard/emotes:', err);
+      res.status(500).json({ success: false, error: 'Failed to load emotes' });
     }
   });
 
