@@ -17,6 +17,7 @@ export const RECAP_TIMEZONE = "Europe/Stockholm";
 
 const FLUSH_INTERVAL_MS = 2000;
 const ROWS_PER_STATEMENT = 5000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const localTime = new Intl.DateTimeFormat("en-CA", {
   timeZone: RECAP_TIMEZONE,
@@ -39,9 +40,17 @@ export function recapTime(timestamp = Date.now()) {
   };
 }
 
+// A stream belongs to the day it started, also after midnight. One that stays live for
+// 24 hours or more (reruns) moves on to the next day every 24 hours.
+function streamDay(startedAt, at) {
+  const daysLive = Math.max(0, Math.floor((at - startedAt) / DAY_MS));
+  const firstDay = Date.parse(recapTime(startedAt).day);
+  return new Date(firstDay + daysLive * DAY_MS).toISOString().slice(0, 10);
+}
+
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS recap_meta (key TEXT PRIMARY KEY, value TEXT);
-  -- One row per day the channel was live. A stream belongs to the day it started.
+  -- One row per day the channel was live, see streamDay().
   CREATE TABLE IF NOT EXISTS recap_stream_days (
     channel TEXT NOT NULL, day TEXT NOT NULL,
     PRIMARY KEY (channel, day)
@@ -51,13 +60,13 @@ const SCHEMA = `
     channel TEXT NOT NULL, username TEXT NOT NULL, day TEXT NOT NULL,
     PRIMARY KEY (channel, username, day)
   ) WITHOUT ROWID;
-  -- Messages per calendar day, live or offline.
+  -- Messages and successful commands per calendar day, live or offline.
   CREATE TABLE IF NOT EXISTS recap_user_days (
     channel TEXT NOT NULL, username TEXT NOT NULL, day TEXT NOT NULL,
     messages INTEGER NOT NULL DEFAULT 0, commands INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (channel, username, day)
   ) WITHOUT ROWID;
-  -- kind: command, emote, playsound, catch, game, duel, duel_won, hour, presence.
+  -- kind: command, emote, showemote, playsound, catch, game, duel, duel_won, hour, presence.
   -- best is the largest single amount, such as the biggest gamble win.
   CREATE TABLE IF NOT EXISTS recap_counts (
     channel TEXT NOT NULL, username TEXT NOT NULL, kind TEXT NOT NULL,
@@ -65,6 +74,9 @@ const SCHEMA = `
     total INTEGER NOT NULL DEFAULT 0, best INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (channel, username, kind, name, month)
   ) WITHOUT ROWID;
+  -- Keeps getPlaysoundPlays fast for the public dashboard
+  CREATE INDEX IF NOT EXISTS recap_playsound_plays
+    ON recap_counts (channel, name, total) WHERE kind = 'playsound';
   CREATE TABLE IF NOT EXISTS recap_points (
     channel TEXT NOT NULL, username TEXT NOT NULL, month TEXT NOT NULL,
     gained INTEGER NOT NULL DEFAULT 0, lost INTEGER NOT NULL DEFAULT 0,
@@ -206,8 +218,8 @@ export async function initRecapDb(customPath = RECAP_DB_PATH) {
 
 // --- Recorders ---
 
-export function recordStreamDay({ channel, streamStartedAt }) {
-  add("recap_stream_days", [clean(channel), recapTime(streamStartedAt).day]);
+export function recordStreamDay({ channel, streamStartedAt, at = Date.now() }) {
+  add("recap_stream_days", [clean(channel), streamDay(streamStartedAt, at)]);
 }
 
 // streamStartedAt is null unless Twitch confirmed that the channel is live.
@@ -224,13 +236,8 @@ export function recordMessage({
   if (!login) return;
   const room = clean(channel);
   const time = recapTime(at);
-  add("recap_user_days", [
-    room,
-    login,
-    time.day,
-    isCommand ? 0 : 1,
-    isCommand ? 1 : 0,
-  ]);
+  // recordCommandUse counts commands, because only the ones that worked count
+  add("recap_user_days", [room, login, time.day, isCommand ? 0 : 1, 0]);
   if (!isCommand)
     add("recap_counts", [room, login, "hour", time.hour, time.month, 1, 1]);
   if (emotes) {
@@ -246,8 +253,8 @@ export function recordMessage({
       ]);
   }
   if (streamStartedAt) {
-    recordStreamDay({ channel, streamStartedAt });
-    add("recap_watch_days", [room, login, recapTime(streamStartedAt).day]);
+    recordStreamDay({ channel, streamStartedAt, at });
+    add("recap_watch_days", [room, login, streamDay(streamStartedAt, at)]);
   }
   if (twitchUserId && knownLogins.get(twitchUserId) !== login) {
     knownLogins.set(twitchUserId, login);
@@ -277,9 +284,17 @@ export function recordCount({
   ]);
 }
 
-export function recordCommandUse({ channel, username, command, at }) {
+export function recordCommandUse({
+  channel,
+  username,
+  command,
+  at = Date.now(),
+}) {
+  const login = clean(username);
   const name = clean(command).split(/\s+/)[0];
+  if (!login || !name) return;
   recordCount({ channel, username, kind: "command", name, at });
+  add("recap_user_days", [clean(channel), login, recapTime(at).day, 0, 1]);
 }
 
 export function recordDuel({ channel, winner, loser }) {
@@ -475,6 +490,61 @@ export function flushRecap() {
   });
 }
 
+// Moves counts saved under a shortcut to its main command, once per channel.
+// mainCommands maps each shortcut to the command it runs.
+export function mergeCommandNames({ channel, mainCommands }) {
+  return enqueue(async () => {
+    const db = await initRecapDb();
+    const room = clean(channel);
+    const key = `shortcuts_merged_${room}`;
+    if (await db.get("SELECT 1 FROM recap_meta WHERE key = ?", [key])) return;
+    await db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const [shortcut, command] of Object.entries(mainCommands)) {
+        if (shortcut === command) continue;
+        await db.run(
+          `INSERT INTO recap_counts
+           SELECT channel, username, kind, ?, month, total, best FROM recap_counts
+           WHERE channel = ? AND kind = 'command' AND name = ?
+           ON CONFLICT (channel, username, kind, name, month) DO UPDATE SET
+             total = total + excluded.total, best = MAX(best, excluded.best)`,
+          [command, room, shortcut],
+        );
+        await db.run(
+          "DELETE FROM recap_counts WHERE channel = ? AND kind = 'command' AND name = ?",
+          [room, shortcut],
+        );
+      }
+      await db.run("INSERT INTO recap_meta (key, value) VALUES (?, ?)", [
+        key,
+        String(Date.now()),
+      ]);
+      await db.exec("COMMIT");
+    } catch (error) {
+      await db.exec("ROLLBACK").catch(() => {});
+      throw error;
+    }
+  });
+}
+
+// How often each playsound was played on a channel since tracking started.
+export async function getPlaysoundPlays(channel) {
+  const db = await initRecapDb();
+  const rows = await db.all(
+    `SELECT name, SUM(total) AS plays FROM recap_counts
+     WHERE channel = ? AND kind = 'playsound' GROUP BY name`,
+    [clean(channel)],
+  );
+  return new Map(rows.map((row) => [row.name, row.plays]));
+}
+
+const STATUS_COUNTS = {
+  command: ["commands", "differentCommands"],
+  playsound: ["playsounds", "differentPlaysounds"],
+  emote: ["emotes", "differentEmotes"],
+  showemote: ["shownEmotes", "differentShownEmotes"],
+};
+
 export async function getRecapStatus() {
   const db = await initRecapDb();
   const { year, day } = recapTime();
@@ -486,7 +556,11 @@ export async function getRecapStatus() {
       streamDays: 0,
       users: 0,
       messages: 0,
-      commands: 0,
+      ...Object.fromEntries(
+        Object.values(STATUS_COUNTS).flatMap((names) =>
+          names.map((name) => [name, 0]),
+        ),
+      ),
       pointsGained: 0,
       pointsLost: 0,
     });
@@ -498,12 +572,20 @@ export async function getRecapStatus() {
   ))
     entry(row.channel).streamDays = row.streamDays;
   for (const { channel, ...totals } of await db.all(
-    `SELECT channel, COUNT(DISTINCT username) AS users, SUM(messages) AS messages,
-       SUM(commands) AS commands
+    `SELECT channel, COUNT(DISTINCT username) AS users, SUM(messages) AS messages
      FROM recap_user_days WHERE day >= ? AND day < ? GROUP BY channel`,
     range,
   ))
     Object.assign(entry(channel), totals);
+  for (const row of await db.all(
+    `SELECT channel, kind, SUM(total) AS total, COUNT(DISTINCT name) AS names
+     FROM recap_counts WHERE month >= ? AND month < ? GROUP BY channel, kind`,
+    range,
+  )) {
+    const [total, names] = STATUS_COUNTS[row.kind] || [];
+    if (total)
+      Object.assign(entry(row.channel), { [total]: row.total, [names]: row.names });
+  }
   for (const { channel, ...totals } of await db.all(
     `SELECT channel, SUM(gained) AS pointsGained, SUM(lost) AS pointsLost
      FROM recap_points WHERE month >= ? AND month < ? GROUP BY channel`,

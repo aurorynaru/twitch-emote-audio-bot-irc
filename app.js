@@ -42,9 +42,11 @@ import {
 import {
   closeRecapDb,
   exportRecapDb,
+  getPlaysoundPlays,
   getRecapStatus,
   ignorePointChanges,
   initRecapDb,
+  mergeCommandNames,
   recordCommandUse,
   recordCount,
   recordDuel,
@@ -495,6 +497,10 @@ function setChannelInterval(callback, delay) {
     runInChannel(runtime, () => setInterval(callback, delay)),
   );
 }
+
+// Commands return this, or false, when they did not do what was asked, so the recap
+// does not count them. Unlike false, this still starts the command's cooldown.
+const COMMAND_FAILED = "failed";
 
 const builtInAliases = {
   "!point": "!points",
@@ -1393,9 +1399,27 @@ function getConfirmedStreamStart() {
   return isStreamLiveCached && isFresh ? streamStartTime : null;
 }
 
-function recordCommandLog(entry) {
+// commandName is the command that ran, even if the user typed a shortcut for it.
+function recordCommandLog({ commandName, succeeded = true, ...entry }) {
   saveCommandLog(entry);
-  recordCommandUse(entry);
+  if (succeeded) recordCommandUse({ ...entry, command: commandName });
+}
+
+// Shortcuts used to be counted under their own name. Move those to the main command.
+async function mergeRecapShortcuts() {
+  for (const runtime of channelList) {
+    const mainCommands = { ...builtInAliases };
+    for (const [name, { action }] of runtime.maps.customAliasesMap || [])
+      if (action?.startsWith("!"))
+        mainCommands[name] = action.split(" ")[0].toLowerCase();
+    await mergeCommandNames({ channel: runtime.login, mainCommands }).catch(
+      (error) =>
+        console.error(
+          `! [RECAP] Could not merge shortcuts for ${runtime.login}:`,
+          error.message,
+        ),
+    );
+  }
 }
 
 function countForRecap(username, kind, name, amount = 1) {
@@ -1853,6 +1877,7 @@ setupRoutes(app, {
   commandLogsDbPath: COMMAND_LOGS_DB_PATH,
   checkpointCommandLogsDb,
   getRecapStatus,
+  getPlaysoundPlays: () => getPlaysoundPlays(getCurrentChannelLogin()),
   exportRecapDb,
   withoutRecapPoints,
   getLevelCapStatus: async () =>
@@ -2034,6 +2059,7 @@ async function start() {
     console.error("! [RECAP] Could not open the recap database:", error.message),
   );
   await startRecapPointTracking();
+  await mergeRecapShortcuts();
   for (const signal of ["SIGTERM", "SIGINT"]) {
     process.once(signal, async () => {
       await Promise.race([closeRecapDb().catch(() => {}), sleep(4000)]);
@@ -3370,7 +3396,7 @@ async function start() {
       execute: async (args, chatterName, event, hasPermission) => {
         if (activeTrivia || triviaLoopActive) {
           //  await sendChatMessage(`${chatterName} trivia is already active!`);
-          return;
+          return COMMAND_FAILED;
         }
         triviaLoopActive = true;
         consecutiveUnansweredTrivia = 0;
@@ -3382,7 +3408,7 @@ async function start() {
       execute: async (args, chatterName, event, hasPermission) => {
         if (!activeTrivia && !triviaLoopActive) {
           // await sendChatMessage(`${chatterName} there is no active trivia to stop!`);
-          return;
+          return COMMAND_FAILED;
         }
         triviaLoopActive = false;
         if (nextTriviaTimeout) clearTimeout(nextTriviaTimeout);
@@ -3408,7 +3434,7 @@ async function start() {
             `${chatterName}, you don't have permission to use this command!`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         if (args.length < 2) {
@@ -3416,7 +3442,7 @@ async function start() {
             `Usage: !editconfig <key> <value>. Available keys: level_base_cost, points_to_xp_rate, leg_bonus_rate, rare_bonus_rate, lvl_bonus_rate`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const key = args[0].toLowerCase();
@@ -3444,7 +3470,7 @@ async function start() {
             `Invalid key. Available keys: ${validKeys.join(", ")}`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         // Costs are whole points; the rates are decimals and stay as typed
@@ -3455,7 +3481,7 @@ async function start() {
               `${chatterName} invalid cost! Use a number like 500 or 10k.`,
               chatterName,
             );
-            return;
+            return COMMAND_FAILED;
           }
           value = cost.toString();
         }
@@ -3750,7 +3776,7 @@ async function start() {
         let chatMsgs = [];
         let hasGlobalItem = false;
         let affectedTargets = new Set();
-        let itemsConsumed = false;
+        let itemsConsumed = 0;
 
         for (const req of requestedItems) {
           const lowerItemName = req.name;
@@ -3949,7 +3975,7 @@ async function start() {
             "UPDATE user_inventory SET quantity = quantity - ? WHERE username = ? AND item_name = ?",
             [amountToUse, chatterName, itemName],
           );
-          itemsConsumed = true;
+          itemsConsumed++;
 
           if (isLegacy) {
             const usesPerItem = itemConfig ? itemConfig.uses || 1 : 1;
@@ -4202,6 +4228,7 @@ async function start() {
                   "UPDATE user_inventory SET quantity = quantity + ? WHERE username = ? AND item_name = ?",
                   [amountToUse, chatterName, itemName],
                 );
+                itemsConsumed--;
                 chatMsgs.push(
                   `⚠️ ${actualTarget} is already at the max fishing delay cap (${capMins}m)!`,
                 );
@@ -4513,6 +4540,7 @@ async function start() {
                   "UPDATE user_inventory SET quantity = quantity + ? WHERE username = ? AND item_name = ?",
                   [amountToUse, chatterName, itemName],
                 );
+                itemsConsumed--;
                 chatMsgs.push(
                   `⚠️ ${targetUser} is already at the max ${effectType} stack cap (${capUses} uses)!`,
                 );
@@ -4603,6 +4631,7 @@ async function start() {
               await sendChatMessage(finalMsg, chatterName);
             }
           }
+          if (!itemsConsumed) return COMMAND_FAILED;
         } else if (!itemsConsumed) {
           await sendWhisper(
             chatterName,
@@ -4664,7 +4693,7 @@ async function start() {
         );
         if (!topUsers || topUsers.length === 0) {
           await sendChatMessage(`No users found!`);
-          return;
+          return COMMAND_FAILED;
         }
 
         const leaderboard = topUsers
@@ -4679,7 +4708,7 @@ async function start() {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
         if (!isMod) {
           //  await sendChatMessage(`@${chatterName}, you do not have permission to edit points!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         if (args.length < 2) {
@@ -4687,7 +4716,7 @@ async function start() {
             `${chatterName} invalid format! Use: !editpoints <username> <amount>`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const targetUser = await resolveCommandTarget(args[0], chatterName);
@@ -4696,7 +4725,7 @@ async function start() {
 
         if (isNaN(amount) || amount < 0) {
           await sendChatMessage(`${chatterName} invalid amount!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         await withoutRecapPoints(targetUser, () =>
@@ -4717,7 +4746,7 @@ async function start() {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
         if (!isMod) {
           //  await sendChatMessage(`@${chatterName}, you do not have permission to edit the chat cooldown!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         if (args.length === 1) {
@@ -4727,7 +4756,7 @@ async function start() {
               `${chatterName} invalid time! Use ms (1000), or 10s, 5m.`,
               chatterName,
             );
-            return;
+            return COMMAND_FAILED;
           }
 
           const configKey = "chat_wide_cooldown";
@@ -4747,7 +4776,7 @@ async function start() {
               `${chatterName} invalid command! Use: !chatcooldown !command <time>`,
               chatterName,
             );
-            return;
+            return COMMAND_FAILED;
           }
 
           const cdVal = parseFlexibleTime(args[1]);
@@ -4756,7 +4785,7 @@ async function start() {
               `${chatterName} invalid time! Use ms (1000), or 10s, 5m.`,
               chatterName,
             );
-            return;
+            return COMMAND_FAILED;
           }
 
           const configKey = `cmd_${targetCmd}_global_chat_cooldown`;
@@ -4774,6 +4803,7 @@ async function start() {
             `${chatterName} invalid format! Use: !chatcooldown <time> OR !chatcooldown <!command> <time>`,
             chatterName,
           );
+          return COMMAND_FAILED;
         }
       },
     },
@@ -4986,7 +5016,7 @@ async function start() {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
         if (!isMod) {
           //  await sendChatMessage(`${chatterName} you do not have permission to delete playsounds!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         if (args.length < 1) {
@@ -4994,7 +5024,7 @@ async function start() {
             `${chatterName} invalid format! Use: !deleteplaysound <soundname>`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const filename = args
@@ -5006,7 +5036,7 @@ async function start() {
             `${chatterName} invalid sound name!`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const oggPath = path.join(getSoundsDir(), filename + ".ogg");
@@ -5036,6 +5066,7 @@ async function start() {
             `${chatterName} could not find a playsound named: ${filename}`,
             chatterName,
           );
+          return COMMAND_FAILED;
         }
       },
     },
@@ -5053,7 +5084,10 @@ async function start() {
             console.log(
               `\n* [COMMAND] ${chatterName} triggered !refreshemotes, but it is currently on cooldown.`,
             );
+            return COMMAND_FAILED;
           }
+        } else {
+          return COMMAND_FAILED;
         }
       },
     },
@@ -5074,7 +5108,10 @@ async function start() {
               `\n${chatterName} invalid value: ${newSize}. ex. !emotesize 150`,
             );
             await sendChatMessage(`Invalid value. Ex: !emotesize 150`);
+            return COMMAND_FAILED;
           }
+        } else {
+          return COMMAND_FAILED;
         }
       },
     },
@@ -5086,7 +5123,7 @@ async function start() {
             `${chatterName} invalid command! Try !givepoints 50 username or !givepoints 50 username1 username2`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const amountInput = args[0].toLowerCase();
@@ -5107,7 +5144,7 @@ async function start() {
               `${target} has not typed yet in this chat!`,
               target,
             );
-            return;
+            return COMMAND_FAILED;
           }
         }
 
@@ -5126,7 +5163,7 @@ async function start() {
               `${chatterName} you don't have any points!`,
               chatterName,
             );
-            return;
+            return COMMAND_FAILED;
           }
 
           if (amountInput === "all") {
@@ -5145,14 +5182,14 @@ async function start() {
               `${chatterName} invalid amount!`,
               chatterName,
             );
-            return;
+            return COMMAND_FAILED;
           }
           if (totalAmountToDeduct > user.points) {
             await sendChatMessage(
               `${chatterName} you don't have enough points for that!`,
               chatterName,
             );
-            return;
+            return COMMAND_FAILED;
           }
 
           amountPerUser = Math.floor(totalAmountToDeduct / targetUsers.length);
@@ -5161,7 +5198,7 @@ async function start() {
               `${chatterName} the amount is too small to split!`,
               chatterName,
             );
-            return;
+            return COMMAND_FAILED;
           }
 
           const actualDeduction = amountPerUser * targetUsers.length;
@@ -5181,7 +5218,7 @@ async function start() {
                 `${chatterName} you don't have any points!`,
                 chatterName,
               );
-              return;
+              return COMMAND_FAILED;
             }
             if (amountInput === "all") {
               totalAmountToDeduct = userPoints;
@@ -5208,7 +5245,7 @@ async function start() {
               `${chatterName} invalid amount!`,
               chatterName,
             );
-            return;
+            return COMMAND_FAILED;
           }
           amountPerUser = totalAmountToDeduct;
         }
@@ -5237,7 +5274,7 @@ async function start() {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
         if (!isMod) {
           //  await sendChatMessage(`@${chatterName}, you do not have permission to remove points!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         if (args.length < 2) {
@@ -5245,7 +5282,7 @@ async function start() {
             `${chatterName} invalid command! Try !removepoints 50 username`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const amountInput = args[0].toLowerCase();
@@ -5259,7 +5296,7 @@ async function start() {
         const amountToDeduct = parseAmount(amountInput);
         if (isNaN(amountToDeduct) || amountToDeduct <= 0) {
           await sendChatMessage(`${chatterName} invalid amount!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         for (const target of targetUsers) {
@@ -5272,7 +5309,7 @@ async function start() {
               `${target} has not typed yet in this chat!`,
               target,
             );
-            return;
+            return COMMAND_FAILED;
           }
         }
 
@@ -5308,7 +5345,7 @@ async function start() {
               `${chatterName} invalid command! Try !masspointsadd 1000 10m`,
               chatterName,
             );
-            return;
+            return COMMAND_FAILED;
           }
 
           const amount = parseAmount(args[0]);
@@ -5317,7 +5354,7 @@ async function start() {
               `${chatterName} invalid amount!`,
               chatterName,
             );
-            return;
+            return COMMAND_FAILED;
           }
 
           const timeStr = args[1] ? args[1].toLowerCase() : "5m";
@@ -5334,7 +5371,7 @@ async function start() {
           );
         } else {
           //  await sendChatMessage(`${chatterName} you do not have permission to mass add points!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
       },
     },
@@ -5347,7 +5384,7 @@ async function start() {
               `${chatterName} invalid command! Try !masspointssub 1000 10m`,
               chatterName,
             );
-            return;
+            return COMMAND_FAILED;
           }
 
           const amount = parseAmount(args[0]);
@@ -5356,7 +5393,7 @@ async function start() {
               `${chatterName} invalid amount!`,
               chatterName,
             );
-            return;
+            return COMMAND_FAILED;
           }
 
           const timeStr = args[1] ? args[1].toLowerCase() : "5m";
@@ -5373,7 +5410,7 @@ async function start() {
           );
         } else {
           //  await sendChatMessage(`${chatterName} you do not have permission to mass sub points!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
       },
     },
@@ -5396,20 +5433,23 @@ async function start() {
               `\n${chatterName} invalid value: ${newDuration}. ex. !emoteduration 10`,
             );
             await sendChatMessage(`Invalid value. Ex: !emotesduration 10`);
+            return COMMAND_FAILED;
           }
+        } else {
+          return COMMAND_FAILED;
         }
       },
     },
     "!disablemodifier": {
       cost: 0,
       execute: async (args, chatterName, event, hasPermission) => {
-        if (!hasPermission) return;
+        if (!hasPermission) return COMMAND_FAILED;
         if (args.length === 0) {
           await sendChatMessage(
             `Usage: !disablemodifier <modifier> [seconds]. Available: ${BLACKLIST_MODIFIERS.join(", ")}`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
         const mod = args[0].toLowerCase();
         if (!BLACKLIST_MODIFIERS.includes(mod)) {
@@ -5417,7 +5457,7 @@ async function start() {
             `Invalid modifier! Valid modifiers: ${BLACKLIST_MODIFIERS.join(", ")}`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
         const duration = parseBlacklistDuration(args[1]);
         if (!duration.ok) {
@@ -5425,7 +5465,7 @@ async function start() {
             `Invalid duration. Ex: !disablemodifier ${mod} 60`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
         await setBlacklistKey(BLACKLIST_PREFIXES.modifier + mod, duration.value);
         await sendChatMessage(
@@ -5437,13 +5477,13 @@ async function start() {
     "!enablemodifier": {
       cost: 0,
       execute: async (args, chatterName, event, hasPermission) => {
-        if (!hasPermission) return;
+        if (!hasPermission) return COMMAND_FAILED;
         if (args.length === 0) {
           await sendChatMessage(
             `Usage: !enablemodifier <modifier>. Available: ${BLACKLIST_MODIFIERS.join(", ")}`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
         const mod = args[0].toLowerCase();
         if (!BLACKLIST_MODIFIERS.includes(mod)) {
@@ -5451,7 +5491,7 @@ async function start() {
             `Invalid modifier! Valid modifiers: ${BLACKLIST_MODIFIERS.join(", ")}`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
         const wasActive = await removeBlacklistKey(
           BLACKLIST_PREFIXES.modifier + mod,
@@ -5462,18 +5502,19 @@ async function start() {
             : `Modifier '${mod}' was not disabled.`,
           chatterName,
         );
+        if (!wasActive) return COMMAND_FAILED;
       },
     },
     "!disableplaysound": {
       cost: 0,
       execute: async (args, chatterName, event, hasPermission) => {
-        if (!hasPermission) return;
+        if (!hasPermission) return COMMAND_FAILED;
         if (args.length === 0) {
           await sendChatMessage(
             `Usage: !disableplaysound <soundname> [seconds]`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
         // Same normalization !playsound uses, so the key matches what it checks
         const filename = args[0].replace(/[^a-zA-Z0-9_-]/g, "").toLowerCase();
@@ -5482,7 +5523,7 @@ async function start() {
             `Playsound '${args[0]}' does not exist.`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
         const duration = parseBlacklistDuration(args[1]);
         if (!duration.ok) {
@@ -5490,7 +5531,7 @@ async function start() {
             `Invalid duration. Ex: !disableplaysound ${filename} 60`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
         await setBlacklistKey(
           BLACKLIST_PREFIXES.playsound + filename,
@@ -5505,13 +5546,13 @@ async function start() {
     "!enableplaysound": {
       cost: 0,
       execute: async (args, chatterName, event, hasPermission) => {
-        if (!hasPermission) return;
+        if (!hasPermission) return COMMAND_FAILED;
         if (args.length === 0) {
           await sendChatMessage(
             `Usage: !enableplaysound <soundname>`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
         const filename = args[0].replace(/[^a-zA-Z0-9_-]/g, "").toLowerCase();
         if (!filename) {
@@ -5519,7 +5560,7 @@ async function start() {
             `Usage: !enableplaysound <soundname>`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
         const wasActive = await removeBlacklistKey(
           BLACKLIST_PREFIXES.playsound + filename,
@@ -5530,18 +5571,19 @@ async function start() {
             : `Playsound '${filename}' was not disabled.`,
           chatterName,
         );
+        if (!wasActive) return COMMAND_FAILED;
       },
     },
     "!disableemote": {
       cost: 0,
       execute: async (args, chatterName, event, hasPermission) => {
-        if (!hasPermission) return;
+        if (!hasPermission) return COMMAND_FAILED;
         if (args.length === 0) {
           await sendChatMessage(
             `Usage: !disableemote <emote> [seconds] (case-sensitive)`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
         // Emote names are case-sensitive (Kappa != kappa), keep as typed
         const emote = args[0];
@@ -5551,7 +5593,7 @@ async function start() {
             `Invalid duration. Ex: !disableemote ${emote} 60`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
         await setBlacklistKey(BLACKLIST_PREFIXES.emote + emote, duration.value);
         await sendChatMessage(
@@ -5563,13 +5605,13 @@ async function start() {
     "!enableemote": {
       cost: 0,
       execute: async (args, chatterName, event, hasPermission) => {
-        if (!hasPermission) return;
+        if (!hasPermission) return COMMAND_FAILED;
         if (args.length === 0) {
           await sendChatMessage(
             `Usage: !enableemote <emote> (case-sensitive)`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
         const emote = args[0];
         const wasActive = await removeBlacklistKey(
@@ -5581,12 +5623,13 @@ async function start() {
             : `Emote '${emote}' was not disabled (names are case-sensitive).`,
           chatterName,
         );
+        if (!wasActive) return COMMAND_FAILED;
       },
     },
     "!blacklisted": {
       cost: 0,
       execute: async (args, chatterName, event, hasPermission) => {
-        if (!hasPermission) return;
+        if (!hasPermission) return COMMAND_FAILED;
         const groups = { playsound: [], emote: [], modifier: [] };
         const now = Date.now();
         for (const [key, raw] of Object.entries(globalConfig)) {
@@ -6070,7 +6113,7 @@ async function start() {
       cost: 0,
       execute: async (args, chatterName, event, hasPermission) => {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
-        if (!isMod) return;
+        if (!isMod) return COMMAND_FAILED;
 
         if (args.length === 0) {
           await sendChatMessage(
@@ -6099,6 +6142,7 @@ async function start() {
             `Invalid tax amount. Use a percentage from 0 to 100.`,
             chatterName,
           );
+          return COMMAND_FAILED;
         }
       },
     },
@@ -6106,7 +6150,7 @@ async function start() {
       cost: 0,
       execute: async (args, chatterName, event, hasPermission) => {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
-        if (!isMod) return;
+        if (!isMod) return COMMAND_FAILED;
 
         if (args.length < 2) {
           const onlineTime = parseFloat(
@@ -6123,7 +6167,7 @@ async function start() {
             `Usage: !setfishtime <online/offline> <minutes>. Current times - Online: ${onlineTime}m, Offline: ${offlineTime}m.`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const mode = args[0].toLowerCase();
@@ -6132,7 +6176,7 @@ async function start() {
             `Usage: !setfishtime <online/offline> <minutes>. Invalid mode.`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         let newTime = parseFloat(args[1]);
@@ -6156,6 +6200,7 @@ async function start() {
             `Invalid time amount. Use a number greater than 0.`,
             chatterName,
           );
+          return COMMAND_FAILED;
         }
       },
     },
@@ -6261,7 +6306,7 @@ async function start() {
               `Your loaded dice only guarantees bets up to ${maxLimit}! Try a lower amount. docRant`,
               true,
             );
-            return;
+            return COMMAND_FAILED;
           }
 
           await db.run(
@@ -6362,7 +6407,7 @@ async function start() {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
         if (!isMod) {
           //  await sendChatMessage(`${chatterName} you do not have permission to start chat wars!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         if (activeChatWar) {
@@ -6370,7 +6415,7 @@ async function start() {
             `${chatterName} a chat war is already active!`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         if (args.length < 4) {
@@ -6378,7 +6423,7 @@ async function start() {
             `${chatterName} invalid format! Use: !chatwar <emote1> <emote2> <cost> <time> (ex: !chatwar CoolCat OhMyDog 100 1m)`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const emote1 = args[0];
@@ -6388,7 +6433,7 @@ async function start() {
 
         if (isNaN(cost) || cost < 0) {
           await sendChatMessage(`${chatterName} invalid cost!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         const durationMs = parseFlexibleTime(durationStr);
@@ -6397,7 +6442,7 @@ async function start() {
             `${chatterName} invalid time format! Use 10s, 1m, 1h.`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const getEmoteUrl = (emoteName) => {
@@ -6419,7 +6464,7 @@ async function start() {
             `${chatterName} one or both of those are not valid emotes! Please use actual Twitch or 3rd party emotes.`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         activeChatWar = {
@@ -6705,12 +6750,14 @@ async function start() {
             console.log(
               `[SHOOT] ${chatterName} failed to shoot ${target}. (Target is likely a mod/VIP, or missing scopes)`,
             );
+            return COMMAND_FAILED;
           }
         } catch (e) {
           console.error("Error shooting user:", e);
           await sendChatMessage(
             `${chatterName} failed to shoot ${target}. Check bot console.`,
           );
+          return COMMAND_FAILED;
         }
       },
     },
@@ -6720,12 +6767,12 @@ async function start() {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
         if (!isMod) {
           //  await sendChatMessage(`${chatterName} you do not have permission to cancel chat war!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         if (!activeChatWar) {
           // await sendChatMessage(`${chatterName} there is no active chat war!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         if (activeChatWar.timeoutId) clearTimeout(activeChatWar.timeoutId);
@@ -7003,7 +7050,7 @@ async function start() {
             `${chatterName} you have no active buffs or effects!`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         await sendChatMessage(
@@ -7018,7 +7065,7 @@ async function start() {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
         if (!isMod) {
           //  await sendChatMessage(`${chatterName} you do not have permission to clear the overlay!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         let cleared = false;
@@ -7054,7 +7101,7 @@ async function start() {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
         if (!isMod) {
           // await sendChatMessage(`${chatterName} you do not have permission to start bets!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         if (activeBets.has("default")) {
@@ -7062,7 +7109,7 @@ async function start() {
             `${chatterName} there is already an active or unresolved bet! Use !betstop or !betcancel first.`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const rawArgs = args.join(" ");
@@ -7084,7 +7131,7 @@ async function start() {
               `${chatterName} invalid format! Use: !betstart "Will we win?" "yes,no" 5m`,
               chatterName,
             );
-            return;
+            return COMMAND_FAILED;
           }
 
           const lastArg = args[args.length - 1];
@@ -7110,7 +7157,7 @@ async function start() {
               `${chatterName} invalid format! Make sure choices are separated by a comma (ex: yes,no). Example: !betstart test yes,no 1m`,
               chatterName,
             );
-            return;
+            return COMMAND_FAILED;
           }
         }
 
@@ -7121,7 +7168,7 @@ async function start() {
             `${chatterName} you need at least 2 choices separated by commas!`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const betData = {
@@ -7197,13 +7244,13 @@ async function start() {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
         if (!isMod) {
           //  await sendChatMessage(`${chatterName} you do not have permission to stop bets!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         const bet = activeBets.get("default");
         if (!bet) {
           //  await sendChatMessage(`${chatterName} there is no active bet!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         if (args.length < 1) {
@@ -7211,7 +7258,7 @@ async function start() {
             `${chatterName} please specify the winning choice! Example: !betstop yes`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const winningChoice = args[0].toLowerCase();
@@ -7220,7 +7267,7 @@ async function start() {
             `${chatterName} invalid choice! Valid choices are: ${bet.choices.join(", ")}`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         bet.isOpen = false;
@@ -7325,13 +7372,13 @@ async function start() {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
         if (!isMod) {
           //  await sendChatMessage(`${chatterName} you do not have permission to cancel bets!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         const bet = activeBets.get("default");
         if (!bet) {
           // await sendChatMessage(`${chatterName} there is no active bet!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         if (bet.timeoutId) clearTimeout(bet.timeoutId);
@@ -7584,7 +7631,7 @@ async function start() {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
         if (!isMod) {
           //  await sendChatMessage(`${chatterName} you do not have permission to edit commands!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         if (args.length < 2) {
@@ -7592,7 +7639,7 @@ async function start() {
             `${chatterName} invalid format! Use: !editcommand <command> <setting> [value]`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const targetCmd = args[0].toLowerCase();
@@ -7604,7 +7651,7 @@ async function start() {
             `${chatterName} invalid format! Use: !editcommand <command> <setting> <value>`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         if (["offlineonly", "subonly", "disable", "enable"].includes(setting)) {
@@ -7617,7 +7664,7 @@ async function start() {
               `${chatterName} unknown command: ${targetCmd}`,
               chatterName,
             );
-            return;
+            return COMMAND_FAILED;
           }
 
           if (setting === "disable") {
@@ -7644,7 +7691,7 @@ async function start() {
                 `${chatterName} invalid value for ${setting}! Use true or false.`,
                 chatterName,
               );
-              return;
+              return COMMAND_FAILED;
             }
             const configSetting =
               setting === "offlineonly" ? "offline_only" : "sub_only";
@@ -7674,7 +7721,7 @@ async function start() {
                   `${chatterName} invalid cost! It must be a number >= 0.`,
                   chatterName,
                 );
-                return;
+                return COMMAND_FAILED;
               }
               await db.run(
                 "UPDATE custom_aliases SET cost = ? WHERE command = ?",
@@ -7693,7 +7740,7 @@ async function start() {
                   `${chatterName} invalid cooldown time! Use ms (1000), or 10s, 5m, 1h.`,
                   chatterName,
                 );
-                return;
+                return COMMAND_FAILED;
               }
               const configKey = `cmd_${targetCmd}_cooldown`;
               await db.run(
@@ -7711,7 +7758,7 @@ async function start() {
             `${chatterName} unknown command: ${targetCmd}`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         if (!validSettings.includes(setting)) {
@@ -7719,7 +7766,7 @@ async function start() {
             `${chatterName} invalid setting! ${targetCmd} only supports changing: ${validSettings.join(", ")}`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         let finalValue = value;
@@ -7730,7 +7777,7 @@ async function start() {
               `${chatterName} invalid ${setting} time! Use ms (1000), or 10s, 5m, 1h.`,
               chatterName,
             );
-            return;
+            return COMMAND_FAILED;
           }
           finalValue = parsedTime.toString();
         } else if (setting === "cost" || setting === "max_limit") {
@@ -7740,7 +7787,7 @@ async function start() {
               `${chatterName} invalid ${setting}! Use a number like 500 or 10k.`,
               chatterName,
             );
-            return;
+            return COMMAND_FAILED;
           }
           finalValue = parsedAmount.toString();
         }
@@ -7770,13 +7817,13 @@ async function start() {
       cost: 0,
       execute: async (args, chatterName, event, hasPermission) => {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
-        if (!isMod) return;
+        if (!isMod) return COMMAND_FAILED;
 
         if (args.length < 3) {
           await sendChatMessage(
             `Usage: !editplaysound <playsound_name> cost/cooldown <value|default>`,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const psName = args[0].toLowerCase().replace(/[^a-zA-Z0-9_-]/g, "");
@@ -7785,7 +7832,7 @@ async function start() {
 
         if (setting !== "cost" && setting !== "cooldown") {
           await sendChatMessage(`Invalid setting. Use 'cost' or 'cooldown'`);
-          return;
+          return COMMAND_FAILED;
         }
 
         if (value === "default" || value === "clear" || value === "none") {
@@ -7797,7 +7844,7 @@ async function start() {
               await sendChatMessage(
                 `Invalid cooldown time! Use ms (1000), or 10s, 5m, 1h.`,
               );
-              return;
+              return COMMAND_FAILED;
             }
             value = parsedTime.toString();
           } else {
@@ -7806,7 +7853,7 @@ async function start() {
               await sendChatMessage(
                 `Value must be a valid number or 'default'`,
               );
-              return;
+              return COMMAND_FAILED;
             }
             value = value.toString();
           }
@@ -7838,14 +7885,14 @@ async function start() {
       cost: 0,
       execute: async (args, chatterName, event, hasPermission) => {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
-        if (!isMod) return;
+        if (!isMod) return COMMAND_FAILED;
 
         if (args.length === 0) {
           await sendChatMessage(
             `Usage: !psvolume <soundname> [percent|default] (0-300). Ex: !psvolume 5dollars 150`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         // Same normalization !playsound uses, so the key matches what it reads
@@ -7855,7 +7902,7 @@ async function start() {
             `Playsound '${args[0]}' does not exist.`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const configKey = `volume_playsound_${psName}`;
@@ -7883,7 +7930,7 @@ async function start() {
               `Invalid volume. Use a percentage from 0 to 300, or 'default'.`,
               chatterName,
             );
-            return;
+            return COMMAND_FAILED;
           }
           value = (percent / 100).toString();
         }
@@ -7909,7 +7956,7 @@ async function start() {
         const target = (args[0] || "").replace(/^@/, "").trim().toLowerCase();
         if (!target) {
           await sendChatMessage(`Usage: !lastseen <username>`);
-          return;
+          return COMMAND_FAILED;
         }
 
         // Unsaved activity is batched in memory, so check it before the database
@@ -7933,7 +7980,7 @@ async function start() {
 
         if (!text) {
           await sendChatMessage(`No messages seen from ${target} yet`);
-          return;
+          return COMMAND_FAILED;
         }
 
         const totalSecs = Math.max(0, Math.floor((Date.now() - time) / 1000));
@@ -7959,7 +8006,7 @@ async function start() {
         let emote = (args[0] || "").trim();
         if (!emote) {
           await sendChatMessage(`Usage: !emotecount <emote>`);
-          return;
+          return COMMAND_FAILED;
         }
 
         // Emote names are case-sensitive (Kappa != kappa). If there is no
@@ -7986,7 +8033,7 @@ async function start() {
 
         if (count === 0) {
           await sendChatMessage(`${emote} hasn't been used in chat yet.`);
-          return;
+          return COMMAND_FAILED;
         }
 
         await sendChatMessage(
@@ -8018,7 +8065,7 @@ async function start() {
             .slice(0, 5);
           if (top.length === 0) {
             await sendChatMessage(`No emotes have been used in the last minute.`);
-            return;
+            return COMMAND_FAILED;
           }
           await sendChatMessage(
             `Top emotes (last 1m): ${top.map(([name, cnt]) => `${name} (${cnt})`).join(", ")}`,
@@ -8045,7 +8092,7 @@ async function start() {
         const count = list ? list.length : 0;
         if (count === 0) {
           await sendChatMessage(`${emote} hasn't been used in the last minute.`);
-          return;
+          return COMMAND_FAILED;
         }
 
         await sendChatMessage(
@@ -8059,7 +8106,7 @@ async function start() {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
         if (!isMod) {
           //  await sendChatMessage(`${chatterName} you do not have permission to add commands!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         if (args.length < 3) {
@@ -8067,7 +8114,7 @@ async function start() {
             `${chatterName} invalid format! Use: !addcommand <!command> <cost> <action>`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const cmdName = args[0].toLowerCase();
@@ -8076,7 +8123,7 @@ async function start() {
             `${chatterName} the command must start with a ! (e.g. !mycmd)`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         if (customCommands[cmdName] || cmdName === "!showemote") {
@@ -8084,7 +8131,7 @@ async function start() {
             `${chatterName} you cannot overwrite a built-in command!`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const cost = parseAmount(args[1]);
@@ -8093,7 +8140,7 @@ async function start() {
             `${chatterName} invalid cost! It must be a number >= 0.`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const action = args.slice(2).join(" ");
@@ -8113,7 +8160,7 @@ async function start() {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
         if (!isMod) {
           //  await sendChatMessage(`${chatterName} you do not have permission to delete commands!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         if (args.length < 1) {
@@ -8121,7 +8168,7 @@ async function start() {
             `${chatterName} invalid format! Use: !removecommand <!command>`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const cmdName = args[0].toLowerCase();
@@ -8130,7 +8177,7 @@ async function start() {
             `${chatterName} command ${cmdName} does not exist!`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         await db.run("DELETE FROM custom_aliases WHERE command = ?", cmdName);
@@ -8155,7 +8202,7 @@ async function start() {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
         if (!isMod) {
           //  await sendChatMessage(`${chatterName} you do not have permission to disable commands!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         if (args.length < 1) {
@@ -8163,7 +8210,7 @@ async function start() {
             `${chatterName} invalid format! Use: !disable <!command> [time]`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const cmdName = args[0].toLowerCase();
@@ -8172,7 +8219,7 @@ async function start() {
             `${chatterName} the command must start with a ! (e.g. !mycmd)`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         if (cmdName === "!enable" || cmdName === "!disable") {
@@ -8180,7 +8227,7 @@ async function start() {
             `${chatterName} you cannot disable ${cmdName}!`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         let disabledValue = "forever";
@@ -8191,7 +8238,7 @@ async function start() {
               `${chatterName} invalid time format! Use ms (10000), or 10s, 10m, 10h.`,
               chatterName,
             );
-            return;
+            return COMMAND_FAILED;
           }
           disabledValue = (Date.now() + parsedTime).toString();
         }
@@ -8214,7 +8261,7 @@ async function start() {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
         if (!isMod) {
           //  await sendChatMessage(`${chatterName} you do not have permission to enable commands!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         if (args.length < 1) {
@@ -8222,7 +8269,7 @@ async function start() {
             `${chatterName} invalid format! Use: !enable <!command>`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const cmdName = args[0].toLowerCase();
@@ -8231,7 +8278,7 @@ async function start() {
             `${chatterName} the command must start with a ! (e.g. !mycmd)`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const configKey = `cmd_${cmdName}_disabled_until`;
@@ -8246,7 +8293,7 @@ async function start() {
       execute: async (args, chatterName, event, hasPermission) => {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
         if (!isMod) {
-          return;
+          return COMMAND_FAILED;
         }
 
         if (args.length < 2) {
@@ -8254,7 +8301,7 @@ async function start() {
             `${chatterName} invalid format! Use: !subonly <!command> <true/false>`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const cmdName = args[0].toLowerCase();
@@ -8263,7 +8310,7 @@ async function start() {
             `${chatterName} the command must start with a ! (e.g. !mycmd)`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const isSubOnly = args[1].toLowerCase() === "true";
@@ -8293,14 +8340,14 @@ async function start() {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
         if (!isMod) {
           //  await sendChatMessage(`${chatterName} you do not have permission to edit rewards!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         if (args.length < 2) {
           await sendChatMessage(
             `Usage: !editrewards <type> <val1> [val2]. Types: sub, bits, giftsub, watchstreak, raffle, multiraffle, chat`,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const type = args[0].toLowerCase();
@@ -8309,7 +8356,7 @@ async function start() {
 
         if (isNaN(val1)) {
           await sendChatMessage(`Invalid value: ${args[1]}`);
-          return;
+          return COMMAND_FAILED;
         }
 
         if (type === "sub" || type === "bits") {
@@ -8325,12 +8372,12 @@ async function start() {
             await sendChatMessage(
               `Usage for ${type}: !editrewards ${type} <base_reward> <scaling> <cap>`,
             );
-            return;
+            return COMMAND_FAILED;
           }
           const val3 = parseAmount(args[3]);
           if (isNaN(val2) || isNaN(val3)) {
             await sendChatMessage(`Invalid values for scaling or cap.`);
-            return;
+            return COMMAND_FAILED;
           }
           const keyBase = `reward_${type}`;
           const keyScaling = `reward_${type}_scaling`;
@@ -8361,7 +8408,7 @@ async function start() {
             await sendChatMessage(
               `Usage for ${type}: !editrewards ${type} <min> <max>`,
             );
-            return;
+            return COMMAND_FAILED;
           }
           const keyMin = `reward_${type}_min`;
           const keyMax = `reward_${type}_max`;
@@ -8383,12 +8430,12 @@ async function start() {
             await sendChatMessage(
               `Usage for chat: !editrewards chat <nonsub_points> <sub_points> <cooldown_minutes>`,
             );
-            return;
+            return COMMAND_FAILED;
           }
           const val3 = parseInt(args[3], 10);
           if (isNaN(val3)) {
             await sendChatMessage(`Invalid cooldown value: ${args[3]}`);
-            return;
+            return COMMAND_FAILED;
           }
           await db.run(
             "INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?",
@@ -8412,6 +8459,7 @@ async function start() {
           await sendChatMessage(
             `Unknown reward type: ${type}. Valid types: sub, bits, giftsub, watchstreak, raffle, multiraffle, chat`,
           );
+          return COMMAND_FAILED;
         }
       },
     },
@@ -8419,13 +8467,13 @@ async function start() {
       cost: 0,
       execute: async (args, chatterName, event, hasPermission) => {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
-        if (!isMod) return;
+        if (!isMod) return COMMAND_FAILED;
 
         if (args.length < 2) {
           await sendChatMessage(
             `${chatterName} invalid format! Use: !giveitem <username> <item name> [amount]`,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const targetUser = await resolveCommandTarget(args[0], chatterName);
@@ -8452,7 +8500,7 @@ async function start() {
           await sendChatMessage(
             `Item "${searchName}" does not exist in the database!`,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         await db.run(
@@ -8468,7 +8516,7 @@ async function start() {
       cost: 0,
       execute: async (args, chatterName, event, hasPermission) => {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
-        if (!isMod) return;
+        if (!isMod) return COMMAND_FAILED;
 
         try {
           await loadItemsConfig();
@@ -8478,6 +8526,7 @@ async function start() {
         } catch (e) {
           console.error(e);
           await sendChatMessage(`Failed to reload items: ${e.message}`);
+          return COMMAND_FAILED;
         }
       },
     },
@@ -8498,7 +8547,7 @@ async function start() {
 
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
         if (!isMod) {
-          return;
+          return COMMAND_FAILED;
         }
 
         if (activeRaffle) {
@@ -8506,7 +8555,7 @@ async function start() {
             `${chatterName} there is already an active raffle!`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         if (args.length < 2) {
@@ -8514,19 +8563,19 @@ async function start() {
             `${chatterName} invalid format! Use: !raffle <amount> <time>`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const amount = parseAmount(args[0]);
         if (isNaN(amount) || amount === 0) {
           await sendChatMessage(`${chatterName} invalid amount!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         const durationMs = parseFlexibleTime(args[1]);
         if (isNaN(durationMs) || durationMs <= 0) {
           await sendChatMessage(`${chatterName} invalid time!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         activeRaffle = {
@@ -8585,7 +8634,7 @@ async function start() {
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
         if (!isMod) {
           //  await sendChatMessage(`${chatterName} you do not have permission to start raffles!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         if (activeRaffle) {
@@ -8593,7 +8642,7 @@ async function start() {
             `${chatterName} there is already an active raffle!`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         if (args.length < 3) {
@@ -8601,19 +8650,19 @@ async function start() {
             `${chatterName} invalid format! Use: !multiraffle <amount> <time> <winners>`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         const amount = parseAmount(args[0]);
         if (isNaN(amount) || amount === 0) {
           await sendChatMessage(`${chatterName} invalid amount!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         const durationMs = parseFlexibleTime(args[1]);
         if (isNaN(durationMs) || durationMs <= 0) {
           await sendChatMessage(`${chatterName} invalid time!`, chatterName);
-          return;
+          return COMMAND_FAILED;
         }
 
         const numWinners = parseInt(args[2], 10);
@@ -8622,7 +8671,7 @@ async function start() {
             `${chatterName} invalid number of winners!`,
             chatterName,
           );
-          return;
+          return COMMAND_FAILED;
         }
 
         activeRaffle = {
@@ -8706,11 +8755,11 @@ async function start() {
       cost: 0,
       execute: async (args, chatterName, event, hasPermission) => {
         if (!activeRaffle) {
-          return;
+          return COMMAND_FAILED;
         }
 
         if (activeRaffle.users.has(chatterName)) {
-          return;
+          return COMMAND_FAILED;
         }
 
         const isMod = hasPermission || chatterName === TARGET_CHANNEL;
@@ -10199,6 +10248,7 @@ async function start() {
                       username: chatterName,
                       channel: getCurrentChannelLogin(),
                       command: originalChatText,
+                      commandName,
                       response: alias.action,
                     });
                     return;
@@ -10342,6 +10392,8 @@ async function start() {
                     username: chatterName,
                     channel: getCurrentChannelLogin(),
                     command: originalChatText,
+                    commandName,
+                    succeeded: success !== false && success !== COMMAND_FAILED,
                     response:
                       loggedResponses.length > 0
                         ? loggedResponses.join(" | ")
@@ -10374,6 +10426,8 @@ async function start() {
                     username: chatterName,
                     channel: getCurrentChannelLogin(),
                     command: originalChatText,
+                    commandName,
+                    succeeded: false,
                     response: usageMsg,
                   });
                   return;
@@ -10502,6 +10556,7 @@ async function start() {
                       const twitchEmoteUrl = `https://static-cdn.jtvnw.net/emoticons/v2/${fragment.emote.id}/default/dark/3.0`;
                       const token = {
                         type: "emote",
+                        name: fragment.text,
                         url: twitchEmoteUrl,
                         isZeroWidth: false,
                         modifiers: [],
@@ -10529,6 +10584,7 @@ async function start() {
                           const emoteData = thirdPartyEmotes.get(word);
                           const token = {
                             type: "emote",
+                            name: word,
                             url: emoteData.url,
                             isZeroWidth: emoteData.isZeroWidth,
                             isNativelyWide: emoteData.isNativelyWide || false,
@@ -10717,6 +10773,7 @@ async function start() {
                       username: chatterName,
                       channel: getCurrentChannelLogin(),
                       command: originalChatText,
+                      commandName,
                       response: `Displayed ${broadcastTokens.length} emote${broadcastTokens.length === 1 ? "" : "s"} on overlay`,
                     });
                   }
@@ -10724,6 +10781,7 @@ async function start() {
                   for (let b of broadcastTokens) {
                     const current = b.token;
                     const i = b.originalIndex;
+                    countForRecap(chatterName, "showemote", current.name);
                     let customX = null;
                     let customY = null;
 

@@ -107,6 +107,7 @@ export function setupRoutes(app, {
   commandLogsDbPath,
   checkpointCommandLogsDb,
   getRecapStatus,
+  getPlaysoundPlays,
   exportRecapDb,
   withoutRecapPoints = (_username, change) => change(),
   getLevelCapStatus,
@@ -1881,6 +1882,14 @@ export function setupRoutes(app, {
         metaMap[row.name] = row;
       }
 
+      // The list still works without play counts
+      const plays = getPlaysoundPlays
+        ? await getPlaysoundPlays().catch(error => {
+            console.error('Could not load playsound play counts:', error.message);
+            return null;
+          })
+        : null;
+
       const soundsDir = getSoundsDir();
       let sounds = [];
       if (fs.existsSync(soundsDir)) {
@@ -1906,7 +1915,8 @@ export function setupRoutes(app, {
             uploadedAt: stats.mtimeMs, 
             customCost: cost, 
             customCooldown: cooldown,
-            categories
+            categories,
+            ...(plays && { plays: plays.get(nameOnly) || 0 })
           };
         });
       }
